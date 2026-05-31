@@ -1,0 +1,223 @@
+/*
+ * Copyright (c) 2006-2021, RT-Thread Development Team
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * PUMP-1 LVGL 显示模块
+ *  - 正常运行：屏幕中央显示状态 + 振动/电流/温度数值
+ *  - 报警状态：屏幕中央显示停止信息 + 报警原因
+ *  - 主线程与 LVGL 线程通过互斥锁 + 共享结构体通信
+ */
+#include "lvgl_user_port.h"
+#include "lv_conf.h"
+#include "lvgl.h"
+#include "lcd_ili9341.h"
+#include <rtthread.h>
+
+/****************************
+ * 显示驱动部分
+ ****************************/
+
+#define DISP_BUF_SIZE (LCD_W * 10)
+static lv_color_t buf[DISP_BUF_SIZE];
+
+static void disp_flush(lv_disp_drv_t *disp_drv, const lv_area_t *area, lv_color_t *color_p)
+{
+    lcd_fill_array_spi(area->x1, area->y1, area->x2, area->y2, (void *)color_p);
+    lv_disp_flush_ready(disp_drv);
+}
+
+void lv_port_disp_init(void)
+{
+    static lv_disp_draw_buf_t draw_buf;
+    lv_disp_draw_buf_init(&draw_buf, buf, NULL, DISP_BUF_SIZE);
+
+    static lv_disp_drv_t disp_drv;
+    lv_disp_drv_init(&disp_drv);
+    disp_drv.hor_res  = LCD_W;
+    disp_drv.ver_res  = LCD_H;
+    disp_drv.flush_cb = disp_flush;
+    disp_drv.draw_buf = &draw_buf;
+    lv_disp_drv_register(&disp_drv);
+}
+
+void lv_port_indev_init(void)
+{
+    /* 无触摸屏 */
+}
+
+/****************************
+ * 共享数据（互斥锁保护）
+ ****************************/
+static struct pump_display_data g_disp = {0};
+static rt_mutex_t g_disp_mutex = RT_NULL;
+
+/* 主线程调用 */
+void pump_display_update(struct pump_display_data *data)
+{
+    if (g_disp_mutex) {
+        rt_mutex_take(g_disp_mutex, RT_WAITING_FOREVER);
+        g_disp = *data;
+        rt_mutex_release(g_disp_mutex);
+    }
+}
+
+/****************************
+ * 用户界面
+ * 中文标签用 my_font_chinese_16（16px，无数字），数值用 Montserrat 14，
+ * 两个字体拆成独立标签，靠右对齐排列。
+ ****************************/
+LV_FONT_DECLARE(my_font_chinese_16);
+
+static lv_obj_t *title_label;       /* 标题 */
+static lv_obj_t *vib_pfx, *vib_val; /* 振动: + 数值 */
+static lv_obj_t *cur_pfx, *cur_val; /* 电流: + 数值 */
+static lv_obj_t *tmp_pfx, *tmp_val; /* 温度: + 数值 */
+static lv_obj_t *reason_label;      /* 报警原因 */
+
+/* 批量隐藏/显示 6 个数据标签 */
+static void data_labels_set_hidden(int hide)
+{
+    lv_obj_t *labels[] = {vib_pfx, vib_val, cur_pfx, cur_val, tmp_pfx, tmp_val};
+    for (int i = 0; i < 6; i++) {
+        if (hide) lv_obj_add_flag(labels[i], LV_OBJ_FLAG_HIDDEN);
+        else      lv_obj_clear_flag(labels[i], LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+static void display_refresh(void)
+{
+    if (!g_disp_mutex) return;
+
+    struct pump_display_data d;
+    rt_mutex_take(g_disp_mutex, RT_WAITING_FOREVER);
+    d = g_disp;
+    rt_mutex_release(g_disp_mutex);
+
+    if (d.alarm_active) {
+        /* ========== 报警模式：红底白字 ========== */
+        data_labels_set_hidden(1);
+
+        lv_label_set_text(title_label, "水泵已经停止");
+        lv_obj_set_style_text_color(title_label, lv_color_hex(0xFFFF00), 0);
+        lv_obj_clear_flag(title_label, LV_OBJ_FLAG_HIDDEN);
+
+        char reason_buf[128];
+        int offset = 0;
+        offset += rt_snprintf(reason_buf + offset, sizeof(reason_buf) - offset,
+                              "原因");
+        if (d.vib_alarm)
+            offset += rt_snprintf(reason_buf + offset, sizeof(reason_buf) - offset,
+                                  "\n水泵异常振动");
+        if (d.cur_alarm)
+            offset += rt_snprintf(reason_buf + offset, sizeof(reason_buf) - offset,
+                                  "\n水泵空转");
+        if (d.temp_alarm)
+            offset += rt_snprintf(reason_buf + offset, sizeof(reason_buf) - offset,
+                                  "\n水泵温度过高");
+
+        lv_label_set_text(reason_label, reason_buf);
+        lv_obj_clear_flag(reason_label, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_style_bg_color(lv_scr_act(), lv_color_hex(0x800000), LV_PART_MAIN);
+
+    } else {
+        /* ========== 正常模式：绿底白字 ========== */
+        lv_obj_add_flag(reason_label, LV_OBJ_FLAG_HIDDEN);
+        data_labels_set_hidden(0);
+
+        lv_label_set_text(title_label, "正常运行");
+        lv_obj_set_style_text_color(title_label, lv_color_hex(0xFFFF00), 0);
+        lv_obj_clear_flag(title_label, LV_OBJ_FLAG_HIDDEN);
+
+        char buf[32];
+        /* 振动数值（冒号用 Montserrat） */
+        rt_snprintf(buf, sizeof(buf), ": %d", (int)d.vib_sq_sum);
+        lv_label_set_text(vib_val, buf);
+
+        /* 电流数值 */
+        rt_snprintf(buf, sizeof(buf), ": %d.%03d A", d.cur_ma / 1000, d.cur_ma % 1000);
+        lv_label_set_text(cur_val, buf);
+
+        /* 温度数值 */
+        {
+            int sign = (d.temp_raw < 0) ? -1 : 1;
+            int32_t abs_t = d.temp_raw * sign;
+            rt_snprintf(buf, sizeof(buf), ": %s%d.%d C",
+                        sign < 0 ? "-" : "", (int)(abs_t / 10), (int)(abs_t % 10));
+            lv_label_set_text(tmp_val, buf);
+        }
+
+        lv_obj_set_style_bg_color(lv_scr_act(), lv_color_hex(0x006000), LV_PART_MAIN);
+    }
+}
+
+static void display_refresh_cb(lv_timer_t *timer)
+{
+    display_refresh();
+}
+
+void lv_user_gui_init(void)
+{
+    g_disp_mutex = rt_mutex_create("pump_disp", RT_IPC_FLAG_FIFO);
+
+    /* 默认绿底 */
+    lv_obj_set_style_bg_color(lv_scr_act(), lv_color_hex(0x006000), LV_PART_MAIN);
+
+    /* ---- 标题（居中靠上，中文） ---- */
+    title_label = lv_label_create(lv_scr_act());
+    lv_label_set_text(title_label, "正常运行");
+    lv_obj_set_style_text_font(title_label, &my_font_chinese_16, 0);
+    lv_obj_set_style_text_color(title_label, lv_color_hex(0xFFFF00), 0);
+    lv_obj_align(title_label, LV_ALIGN_TOP_MID, 0, 30);
+
+    /* ---- 数据行：前缀(中文) + 数值(Montserrat) 成对创建 ---- */
+
+    /* 振动行 */
+    vib_pfx = lv_label_create(lv_scr_act());
+    lv_label_set_text(vib_pfx, "振动");      /* 无冒号，冒号用 Montserrat 显示 */
+    lv_obj_set_style_text_font(vib_pfx, &my_font_chinese_16, 0);
+    lv_obj_set_style_text_color(vib_pfx, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_align(vib_pfx, LV_ALIGN_LEFT_MID, 50, -20);
+
+    vib_val = lv_label_create(lv_scr_act());
+    lv_label_set_text(vib_val, ": ----");
+    lv_obj_set_style_text_font(vib_val, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(vib_val, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_align_to(vib_val, vib_pfx, LV_ALIGN_OUT_RIGHT_MID, 0, 0);
+
+    /* 电流行 */
+    cur_pfx = lv_label_create(lv_scr_act());
+    lv_label_set_text(cur_pfx, "电流");
+    lv_obj_set_style_text_font(cur_pfx, &my_font_chinese_16, 0);
+    lv_obj_set_style_text_color(cur_pfx, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_align(cur_pfx, LV_ALIGN_LEFT_MID, 50, 10);
+
+    cur_val = lv_label_create(lv_scr_act());
+    lv_label_set_text(cur_val, ": --.--- A");
+    lv_obj_set_style_text_font(cur_val, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(cur_val, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_align_to(cur_val, cur_pfx, LV_ALIGN_OUT_RIGHT_MID, 0, 0);
+
+    /* 温度行 */
+    tmp_pfx = lv_label_create(lv_scr_act());
+    lv_label_set_text(tmp_pfx, "温度");
+    lv_obj_set_style_text_font(tmp_pfx, &my_font_chinese_16, 0);
+    lv_obj_set_style_text_color(tmp_pfx, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_align(tmp_pfx, LV_ALIGN_LEFT_MID, 50, 40);
+
+    tmp_val = lv_label_create(lv_scr_act());
+    lv_label_set_text(tmp_val, ": --.- C");
+    lv_obj_set_style_text_font(tmp_val, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(tmp_val, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_align_to(tmp_val, tmp_pfx, LV_ALIGN_OUT_RIGHT_MID, 0, 0);
+
+    /* ---- 报警原因（中文，初始隐藏） ---- */
+    reason_label = lv_label_create(lv_scr_act());
+    lv_label_set_text(reason_label, "原因");
+    lv_obj_set_style_text_font(reason_label, &my_font_chinese_16, 0);
+    lv_obj_set_style_text_color(reason_label, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_align(reason_label, LV_ALIGN_CENTER, 0, 0);
+    lv_obj_add_flag(reason_label, LV_OBJ_FLAG_HIDDEN);
+
+    /* 500ms 刷新 */
+    lv_timer_create(display_refresh_cb, 500, NULL);
+}

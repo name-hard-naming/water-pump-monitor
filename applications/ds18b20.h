@@ -1,0 +1,27 @@
+/*
+ * Copyright (c) 2006-2021, RT-Thread Development Team
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Change Logs:
+ * Date           Author       Notes
+ * 2026-05-28     34069        the first version
+ * 2026-05-31     34069        refactor: remove thread, add direct read API
+ */
+#ifndef APPLICATIONS_DS18B20_H_
+#define APPLICATIONS_DS18B20_H_
+
+#include <rtthread.h>
+#include <rtdevice.h>
+#include <board.h>
+
+/* DS18B20 数据引脚 (OneWire 总线) */
+#define DS18B20_PIN  GET_PIN(G, 9)
+
+/*
+ * 读取一次 DS18B20 温度值（阻塞调用，内部等待转换完成约 750ms）
+ * 返回值单位: 0.1°C（例如 256 表示 25.6°C，-105 表示 -10.5°C）
+ */
+int32_t ds18b20_read_temperature(void);
+
+#endif /* APPLICATIONS_DS18B20_H_ */

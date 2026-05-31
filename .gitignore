@@ -1,0 +1,31 @@
+# 忽略所有
+/*
+/.*
+# 保留 .gitignore
+!.gitignore
+# 保留 CLAUDE.md 和项目记忆
+!CLAUDE.md
+!.claude/
+
+# 白名单
+!/applications/
+!/cubemx/
+!/packages/
+!/drivers/
+!/rtconfig.h
+
+# 编译产物
+*.o
+*.d
+*.elf
+*.bin
+*.hex
+*.map
+Debug/
+build/
+dist/
+.sconsign.dblite
+rt-thread.elf
+rt-thread.bin
+rt-thread.map
+.config.old
