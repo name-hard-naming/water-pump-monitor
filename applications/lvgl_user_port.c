@@ -93,10 +93,29 @@ static void display_refresh(void)
     d = g_disp;
     rt_mutex_release(g_disp_mutex);
 
-    if (d.alarm_active) {
-        /* ========== 报警模式：红底白字 ========== */
-        data_labels_set_hidden(1);
+    /* ── 传感器数据始终显示并更新（正常和报警模式均可见） ── */
+    data_labels_set_hidden(0);
 
+    char buf[32];
+    /* 振动数值 */
+    rt_snprintf(buf, sizeof(buf), ": %d", (int)d.vib_sq_sum);
+    lv_label_set_text(vib_val, buf);
+
+    /* 电流数值 */
+    rt_snprintf(buf, sizeof(buf), ": %d.%03d A", d.cur_ma / 1000, d.cur_ma % 1000);
+    lv_label_set_text(cur_val, buf);
+
+    /* 温度数值 */
+    {
+        int sign = (d.temp_raw < 0) ? -1 : 1;
+        int32_t abs_t = d.temp_raw * sign;
+        rt_snprintf(buf, sizeof(buf), ": %s%d.%d C",
+                    sign < 0 ? "-" : "", (int)(abs_t / 10), (int)(abs_t % 10));
+        lv_label_set_text(tmp_val, buf);
+    }
+
+    if (d.alarm_active) {
+        /* ========== 报警模式：红底白字，数据 + 原因同时显示 ========== */
         lv_label_set_text(title_label, "水泵已经停止");
         lv_obj_set_style_text_color(title_label, lv_color_hex(0xFFFF00), 0);
         lv_obj_clear_flag(title_label, LV_OBJ_FLAG_HIDDEN);
@@ -116,35 +135,18 @@ static void display_refresh(void)
                                   "\n水泵温度过高");
 
         lv_label_set_text(reason_label, reason_buf);
+        /* 原因紧挨"水泵已经停止"下方，隔一个中文字宽（16px） */
+        lv_obj_align_to(reason_label, title_label, LV_ALIGN_OUT_BOTTOM_MID, 0, 16);
         lv_obj_clear_flag(reason_label, LV_OBJ_FLAG_HIDDEN);
         lv_obj_set_style_bg_color(lv_scr_act(), lv_color_hex(0x800000), LV_PART_MAIN);
 
     } else {
         /* ========== 正常模式：绿底白字 ========== */
         lv_obj_add_flag(reason_label, LV_OBJ_FLAG_HIDDEN);
-        data_labels_set_hidden(0);
 
         lv_label_set_text(title_label, "正常运行");
         lv_obj_set_style_text_color(title_label, lv_color_hex(0xFFFF00), 0);
         lv_obj_clear_flag(title_label, LV_OBJ_FLAG_HIDDEN);
-
-        char buf[32];
-        /* 振动数值（冒号用 Montserrat） */
-        rt_snprintf(buf, sizeof(buf), ": %d", (int)d.vib_sq_sum);
-        lv_label_set_text(vib_val, buf);
-
-        /* 电流数值 */
-        rt_snprintf(buf, sizeof(buf), ": %d.%03d A", d.cur_ma / 1000, d.cur_ma % 1000);
-        lv_label_set_text(cur_val, buf);
-
-        /* 温度数值 */
-        {
-            int sign = (d.temp_raw < 0) ? -1 : 1;
-            int32_t abs_t = d.temp_raw * sign;
-            rt_snprintf(buf, sizeof(buf), ": %s%d.%d C",
-                        sign < 0 ? "-" : "", (int)(abs_t / 10), (int)(abs_t % 10));
-            lv_label_set_text(tmp_val, buf);
-        }
 
         lv_obj_set_style_bg_color(lv_scr_act(), lv_color_hex(0x006000), LV_PART_MAIN);
     }

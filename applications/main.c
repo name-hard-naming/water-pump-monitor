@@ -40,9 +40,11 @@
 #define TEMP_THREAD_STACK_SIZE   2048
 #define TEMP_THREAD_PRIORITY     15       /* 低优先级 — 温度变化慢，DS18B20 忙等可被抢占 */
 #define TEMP_THREAD_TICK         20
-#define TEMP_SAMPLE_PERIOD_MS    2000     /* 0.5Hz = 2s */
+#define TEMP_SAMPLE_PERIOD_MS    1000     /* 1Hz，DS18B20 12-bit 转换最长 750ms，1s 足够 */
 
 #define MAIN_LOOP_PERIOD_MS      500      /* 综合报警解除判定 + INA219 + LCD + SPI */
+#define RESTART_DELAY_CYCLES     6        /* 解除条件满足后等待 N 个周期再重启水泵（6×500ms=3s） */
+#define RESTART_GRACE_CYCLES     1        /* 重启后跳过 N 个周期再恢复空转检测（1×500ms=0.5s） */
 
 /* ==================== 共享传感器数据（互斥锁保护） ==================== */
 static struct rt_mutex g_sensor_mutex;
@@ -66,6 +68,12 @@ static struct
 
 /* INA219 设备句柄（仅主线程访问，无需锁） */
 static struct ina219_device g_ina219_dev;
+
+/* 重启延迟计时：仅空转报警使用（振/温报警恢复后立即重启，不需延迟） */
+static int g_restart_delay = 0;
+
+/* 重启后冷却计时：水泵重新通电后，冷却期内暂不检测空转（给水泵建立电流） */
+static int g_grace = 0;
 
 /* ==================== 报警触发/解除辅助函数 ==================== */
 
@@ -92,24 +100,48 @@ static void trigger_alarm(void)
 }
 
 /*
- * 主线程周期性调用：当振动和温度均恢复时解除报警。
- * 温度/振动恢复比较慢，解除不需要毫秒级响应，放主循环里即可。
- * 电流因水泵关停会降为 0，不作为解除的阻止条件。
+ * 主线程周期性调用。重启判定逻辑：
+ *   - 振/温报警：只要振+温都恢复，立即重启（响应及时）
+ *   - 空转报警：振/温恢复后还需等 restart_delay 倒计时到 0 再重启
+ *             （由 ina219 触发时设 restart_delay=RESTART_DELAY_CYCLES，
+ *               实现"3s 停→0.5s 检→循环"）
  */
 static void try_clear_alarm(void)
 {
-    int should_stop = 0;
+    int vib, temp, active;
 
+    rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+    vib    = g_sensor.vib_alarm;
+    temp   = g_sensor.temp_alarm;
+    active = g_sensor.alarm_active;
+    rt_mutex_release(&g_sensor_mutex);
+
+    if (!active) {
+        return;
+    }
+
+    /* 振/温任一报警：不能重启 */
+    if (vib || temp) {
+        return;
+    }
+
+    /* 振/温已恢复，检查重启延迟（仅空转报警时 > 0） */
+    if (g_restart_delay > 0) {
+        return;  /* 还在等空转的 3s 停泵倒计时 */
+    }
+
+    /* 条件满足，重启水泵 */
     rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
     if (g_sensor.alarm_active && !g_sensor.vib_alarm && !g_sensor.temp_alarm) {
         g_sensor.alarm_active = 0;
-        should_stop = 1;
-    }
-    rt_mutex_release(&g_sensor_mutex);
-
-    if (should_stop) {
-        rt_kprintf("[ALARM] All sensors normal, alarm cleared\n");
+        g_sensor.cur_alarm    = 0;
+        rt_mutex_release(&g_sensor_mutex);
+        rt_kprintf("[ALARM] Restarting pump...\n");
         alarm_stop();
+        /* 启动冷却期：给水泵时间建立电流再恢复空转检测 */
+        g_grace = RESTART_GRACE_CYCLES;
+    } else {
+        rt_mutex_release(&g_sensor_mutex);
     }
 }
 
@@ -179,18 +211,42 @@ static void vib_monitor_thread_entry(void *parameter)
 
 /* ==================== 温度监测线程 ==================== */
 /*
- * DS18B20 OneWire 忙等隔离在低优先级独立线程。
- * 检测到温度超阈值立即触发报警。
+ * DS18B20 OneWire 忙等隔离在低优先级独立线程。周期 1s。
+ *
+ * 数据校验：OneWire 位操作使用 rt_hw_us_delay() 忙等且不关中断，
+ * 高优先级振动线程可能抢占导致时序错乱，读到垃圾数据（如 -1967°C）。
+ * DS18B20 物理量程 -55°C ~ +125°C（-550 ~ 1250，单位 0.1°C），
+ * 超出此范围的读数视为无效，保留上一次有效值。
  */
 static void temp_monitor_thread_entry(void *parameter)
 {
+    int32_t last_valid_temp = 250;  /* 初始默认 25.0°C */
+    int32_t temp;
+    int bad_count = 0;
+
     while (1)
     {
         feed_dog();
-        int32_t temp = ds18b20_read_temperature();
+        temp = ds18b20_read_temperature();
         feed_dog();
 
-        /* 串口打印温度 */
+        /* 校验：超出 DS18B20 物理量程视为无效数据 */
+        if (temp < -550 || temp > 1250) {
+            bad_count++;
+            if (bad_count == 1 || bad_count % 10 == 0) {
+                LOG_W("DS18B20 bad reading ignored: %d.%d C (count=%d)",
+                      temp / 10, (temp < 0 ? -temp : temp) % 10, bad_count);
+            }
+            temp = last_valid_temp;  /* 保持上一次有效值 */
+        } else {
+            if (bad_count > 0) {
+                LOG_I("DS18B20 recovered after %d bad readings", bad_count);
+                bad_count = 0;
+            }
+            last_valid_temp = temp;
+        }
+
+        /* 串口打印温度（始终打印有效值） */
         {
             int sign = (temp < 0) ? -1 : 1;
             int32_t abs_temp = temp * sign;
@@ -246,18 +302,43 @@ static void ina219_read_and_print(void)
                    parts[2][0] < 0 ? "-" : "", parts[2][1], parts[2][2]);
     }
 
-    /* 电流报警判断 + 边沿检测触发 */
+    /* 电流报警判断 + 边沿检测触发
+     * - 报警期间：cur_alarm 只能被电流恢复清零，绝不置位（保持正确报警原因）
+     * - 未报警 + 冷却结束：电流 < 阈值 且无振/温 → 触发空转（边沿检测）
+     * - 冷却期（g_grace > 0）：水泵刚重启，暂不判空转 */
     {
         int cur_ma = (int)((current < 0 ? -current : current) * 1000 + 0.5f);
 
+        int triggered = 0;
+        char reason_buf[64];
+
         rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
-        int was_normal = !g_sensor.cur_alarm && (cur_ma <= CUR_ALARM_THRESHOLD);
-        g_sensor.cur_alarm = (cur_ma <= CUR_ALARM_THRESHOLD) ? 1 : 0;
+        int current_low = (cur_ma <= CUR_ALARM_THRESHOLD);
+        int other_alarm = g_sensor.vib_alarm || g_sensor.temp_alarm;
+
+        if (g_sensor.alarm_active) {
+            /* 报警期间：cur_alarm 只允许电流恢复时清零，绝不允许置位 */
+            if (!current_low) {
+                g_sensor.cur_alarm = 0;
+            }
+        } else {
+            /* 未报警：正常边沿检测（冷却期内暂不判空转） */
+            int can_trigger = !other_alarm && (g_grace == 0);
+            if (!g_sensor.cur_alarm && current_low && can_trigger) {
+                g_sensor.cur_alarm = 1;
+                rt_snprintf(reason_buf, sizeof(reason_buf),
+                            "[ALARM] Current: %d mA <= threshold=%d mA\n",
+                            cur_ma, CUR_ALARM_THRESHOLD);
+                triggered = 1;
+            } else if (!current_low || !can_trigger) {
+                g_sensor.cur_alarm = 0;
+            }
+        }
         rt_mutex_release(&g_sensor_mutex);
 
-        if (was_normal) {
-            rt_kprintf("[ALARM] Current: %d mA <= threshold=%d mA\n",
-                       cur_ma, CUR_ALARM_THRESHOLD);
+        if (triggered) {
+            rt_kprintf("%s", reason_buf);
+            g_restart_delay = RESTART_DELAY_CYCLES;  /* 空转报警需停泵 3 秒再重试 */
             trigger_alarm();
         }
     }
@@ -434,6 +515,10 @@ int main(void)
 
         /* 4. SPI 通信——发送数据并接收从机指令（按需启用） */
         // spi_communicate();
+
+        /* 统一递减计时器（放末尾：alarm_stop 设的冷却期有完整一轮缓冲） */
+        if (g_restart_delay > 0) g_restart_delay--;
+        if (g_grace > 0)         g_grace--;
 
         /* 报警触发已由各传感器线程事件驱动，主循环保持 500ms 足够 */
         rt_thread_mdelay(MAIN_LOOP_PERIOD_MS);
