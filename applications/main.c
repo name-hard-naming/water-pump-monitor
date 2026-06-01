@@ -31,6 +31,10 @@
 #define TEMP_ALARM_THRESHOLD    250        /* 温度 0.1°C (250=25.0°C)，超过触发 */
 #define CUR_ALARM_THRESHOLD     200        /* 电流 mA (200=0.200A)，低于或等于触发 */
 
+/* 温度传感器数据过滤（防止 OneWire 时序被抢占导致的毛刺） */
+#define TEMP_MAX_DELTA          100        /* 两次采样间最大允许变化 10.0°C（0.1°C单位） */
+#define TEMP_SUSPICIOUS_MAX     3          /* 连续N次"可疑"大跳变后接受为真实变化 */
+
 /* ==================== 线程参数 ==================== */
 #define VIB_THREAD_STACK_SIZE    2048
 #define VIB_THREAD_PRIORITY      8        /* 最高优先级 — 50Hz 振动采样，确保抓取峰值 */
@@ -213,16 +217,26 @@ static void vib_monitor_thread_entry(void *parameter)
 /*
  * DS18B20 OneWire 忙等隔离在低优先级独立线程。周期 1s。
  *
- * 数据校验：OneWire 位操作使用 rt_hw_us_delay() 忙等且不关中断，
- * 高优先级振动线程可能抢占导致时序错乱，读到垃圾数据（如 -1967°C）。
- * DS18B20 物理量程 -55°C ~ +125°C（-550 ~ 1250，单位 0.1°C），
- * 超出此范围的读数视为无效，保留上一次有效值。
+ * 数据校验（两级过滤）：
+ *
+ *   一级 — 物理量程检查：
+ *     OneWire 位操作使用 rt_hw_us_delay() 忙等且不关中断，高优先级
+ *     振动线程可能抢占导致时序错乱，读到极端垃圾数据（如 -1967°C）。
+ *     DS18B20 物理量程 -55°C ~ +125°C（-550 ~ 1250，0.1°C 单位），
+ *     超出此范围的读数视为无效，保留上一次有效值。
+ *
+ *   二级 — 变化率检查（解决 0°C 毛刺问题）：
+ *     被抢占的 OneWire 时序也可能产生量程内的中间值（如 0°C）。
+ *     但液体温度在 1s 内不可能突变超过 10°C。
+ *     若新读数与上次有效值的差值超过 TEMP_MAX_DELTA，视为毛刺丢弃。
+ *     连续 TEMP_SUSPICIOUS_MAX 次均"可疑"则接受（防止真实骤变时锁死）。
  */
 static void temp_monitor_thread_entry(void *parameter)
 {
     int32_t last_valid_temp = 250;  /* 初始默认 25.0°C */
     int32_t temp;
-    int bad_count = 0;
+    int bad_count = 0;              /* 一级过滤：物理量程外坏读数计数 */
+    int suspicious_count = 0;       /* 二级过滤：变化率异常连续计数 */
 
     while (1)
     {
@@ -230,7 +244,7 @@ static void temp_monitor_thread_entry(void *parameter)
         temp = ds18b20_read_temperature();
         feed_dog();
 
-        /* 校验：超出 DS18B20 物理量程视为无效数据 */
+        /* ── 一级过滤：超出 DS18B20 物理量程 → 丢弃 ── */
         if (temp < -550 || temp > 1250) {
             bad_count++;
             if (bad_count == 1 || bad_count % 10 == 0) {
@@ -238,12 +252,48 @@ static void temp_monitor_thread_entry(void *parameter)
                       temp / 10, (temp < 0 ? -temp : temp) % 10, bad_count);
             }
             temp = last_valid_temp;  /* 保持上一次有效值 */
-        } else {
+        }
+        /* ── 二级过滤：变化率异常（如 0°C 毛刺） → 丢弃 ── */
+        else {
             if (bad_count > 0) {
                 LOG_I("DS18B20 recovered after %d bad readings", bad_count);
                 bad_count = 0;
             }
-            last_valid_temp = temp;
+
+            int32_t delta = temp - last_valid_temp;
+            if (delta < 0) delta = -delta;
+
+            if (delta > TEMP_MAX_DELTA) {
+                suspicious_count++;
+                if (suspicious_count >= TEMP_SUSPICIOUS_MAX) {
+                    /* 连续多次大幅变化 → 可能是真实温度骤变，接受 */
+                    LOG_I("DS18B20 large change accepted after %d samples: "
+                          "%d.%d -> %d.%d C",
+                          suspicious_count,
+                          last_valid_temp / 10,
+                          (last_valid_temp < 0 ? -last_valid_temp : last_valid_temp) % 10,
+                          temp / 10, (temp < 0 ? -temp : temp) % 10);
+                    last_valid_temp = temp;
+                    suspicious_count = 0;
+                } else {
+                    /* 单次毛刺 → 丢弃 */
+                    if (suspicious_count == 1 || suspicious_count % 10 == 0) {
+                        LOG_W("DS18B20 spike rejected (delta=%d.%d C, cnt=%d): "
+                              "%d.%d -> %d.%d C",
+                              delta / 10, delta % 10, suspicious_count,
+                              last_valid_temp / 10,
+                              (last_valid_temp < 0 ? -last_valid_temp : last_valid_temp) % 10,
+                              temp / 10, (temp < 0 ? -temp : temp) % 10);
+                    }
+                    temp = last_valid_temp;  /* 保持上一次有效值 */
+                }
+            } else {
+                /* 变化率正常，接受并重置可疑计数 */
+                if (suspicious_count > 0) {
+                    suspicious_count = 0;
+                }
+                last_valid_temp = temp;
+            }
         }
 
         /* 串口打印温度（始终打印有效值） */
