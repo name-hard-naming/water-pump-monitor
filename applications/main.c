@@ -6,6 +6,7 @@
  * Change Logs:
  * Date           Author       Notes
  * 2026-05-29     RT-Thread    system initialization
+ * 2026-06-01     34069        multi-thread: split vib/temp/main, immediate alarm trigger
  */
 
 #include <rtthread.h>
@@ -27,16 +28,289 @@
 
 /* ==================== 报警阈值宏定义 ==================== */
 #define VIB_ALARM_THRESHOLD     1200000    /* 振动加速度平方和 (x²+y²+z²)，超过触发 */
-#define TEMP_ALARM_THRESHOLD    250         /* 温度 0.1°C (250=25.0°C)，超过触发 */
-#define CUR_ALARM_THRESHOLD     200         /* 电流 mA (200=0.200A)，低于或等于触发 */
+#define TEMP_ALARM_THRESHOLD    250        /* 温度 0.1°C (250=25.0°C)，超过触发 */
+#define CUR_ALARM_THRESHOLD     200        /* 电流 mA (200=0.200A)，低于或等于触发 */
 
-/* ==================== 全局设备句柄 ==================== */
-static struct ina219_device ina219_dev;
-static struct mpu6xxx_3axes accel_data;
-static int alarm_active = 0;    /* 报警状态标志：0=正常，1=报警中 */
+/* ==================== 线程参数 ==================== */
+#define VIB_THREAD_STACK_SIZE    2048
+#define VIB_THREAD_PRIORITY      8        /* 最高优先级 — 50Hz 振动采样，确保抓取峰值 */
+#define VIB_THREAD_TICK          20
+#define VIB_SAMPLE_PERIOD_MS     20       /* 50Hz = 20ms */
 
+#define TEMP_THREAD_STACK_SIZE   2048
+#define TEMP_THREAD_PRIORITY     15       /* 低优先级 — 温度变化慢，DS18B20 忙等可被抢占 */
+#define TEMP_THREAD_TICK         20
+#define TEMP_SAMPLE_PERIOD_MS    2000     /* 0.5Hz = 2s */
 
-/* ==================== 系统初始化 ==================== */
+#define MAIN_LOOP_PERIOD_MS      500      /* 综合报警解除判定 + INA219 + LCD + SPI */
+
+/* ==================== 共享传感器数据（互斥锁保护） ==================== */
+static struct rt_mutex g_sensor_mutex;
+static struct
+{
+    /* ── 振动数据（振动线程写入，主线程读取） ── */
+    struct mpu6xxx_3axes accel;
+    int32_t  vib_sq_sum;
+    int      vib_alarm;
+
+    /* ── 温度数据（温度线程写入，主线程读取） ── */
+    int32_t  temp_raw;           /* 单位 0.1°C */
+    int      temp_alarm;
+
+    /* ── 电流报警标志（主线程写入并读取） ── */
+    int      cur_alarm;
+
+    /* ── 报警控制状态（多线程读写，互斥锁保护） ── */
+    int      alarm_active;
+} g_sensor;
+
+/* INA219 设备句柄（仅主线程访问，无需锁） */
+static struct ina219_device g_ina219_dev;
+
+/* ==================== 报警触发/解除辅助函数 ==================== */
+
+/*
+ * 各传感器线程检测到异常时立即调用此函数。
+ * 内部用互斥锁保证 alarm_start() 只执行一次，防止重复触发。
+ * 调用者负责在调用前打印具体的报警原因。
+ */
+static void trigger_alarm(void)
+{
+    int should_start = 0;
+
+    rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+    if (!g_sensor.alarm_active) {
+        g_sensor.alarm_active = 1;
+        should_start = 1;
+    }
+    rt_mutex_release(&g_sensor_mutex);
+
+    if (should_start) {
+        rt_kprintf("[ALARM] >>> ALARM ON <<<\n");
+        alarm_start();   /* 蜂鸣器 + LED + 继电器立即动作 */
+    }
+}
+
+/*
+ * 主线程周期性调用：当振动和温度均恢复时解除报警。
+ * 温度/振动恢复比较慢，解除不需要毫秒级响应，放主循环里即可。
+ * 电流因水泵关停会降为 0，不作为解除的阻止条件。
+ */
+static void try_clear_alarm(void)
+{
+    int should_stop = 0;
+
+    rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+    if (g_sensor.alarm_active && !g_sensor.vib_alarm && !g_sensor.temp_alarm) {
+        g_sensor.alarm_active = 0;
+        should_stop = 1;
+    }
+    rt_mutex_release(&g_sensor_mutex);
+
+    if (should_stop) {
+        rt_kprintf("[ALARM] All sensors normal, alarm cleared\n");
+        alarm_stop();
+    }
+}
+
+/* ==================== 振动监测线程 ==================== */
+/*
+ * 50Hz 独立采样 MPU6050。
+ * 关键改进：检测到振动超阈值后，立即调用 trigger_alarm() 启动硬件报警，
+ * 而不是等主循环轮询。报警响应延迟从 ~500ms 降低到 ~20ms。
+ *
+ * 串口日志每 25 次（约 500ms）打印一次，避免 50Hz 刷屏。
+ */
+static void vib_monitor_thread_entry(void *parameter)
+{
+    struct mpu6xxx_3axes accel;
+    int fail_count = 0;
+    int log_tick  = 0;
+
+    while (1)
+    {
+        if (mpu6050_read_data(&accel) == 0)
+        {
+            fail_count = 0;
+            int32_t sq = (int32_t)accel.x * accel.x
+                       + (int32_t)accel.y * accel.y
+                       + (int32_t)accel.z * accel.z;
+
+            int over_threshold = (sq > VIB_ALARM_THRESHOLD);
+
+            /* 更新共享数据 + 检测报警边沿（正常→异常） */
+            rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+            g_sensor.accel      = accel;
+            g_sensor.vib_sq_sum = sq;
+
+            int was_normal = !g_sensor.vib_alarm && over_threshold;
+            g_sensor.vib_alarm = over_threshold ? 1 : 0;
+            rt_mutex_release(&g_sensor_mutex);
+
+            /* 振动从正常变为异常 — 立即触发硬件报警 */
+            if (was_normal) {
+                rt_kprintf("[ALARM] Vibration: sq_sum=%d > threshold=%d\n",
+                           sq, VIB_ALARM_THRESHOLD);
+                trigger_alarm();
+            }
+
+            /* 降频日志：每 500ms 打印一次（50Hz × 25 = 0.5s） */
+            if (++log_tick >= 25) {
+                log_tick = 0;
+                LOG_D("VIB: x=%6d y=%6d z=%6d sq=%10d alarm=%d",
+                      accel.x, accel.y, accel.z, sq, over_threshold);
+            }
+        }
+        else
+        {
+            /* 连续失败 50 次（1 秒）视为传感器故障，仅报一次 */
+            if (++fail_count == 50)
+            {
+                LOG_E("MPU6050 read failed %d consecutive times!", fail_count);
+                rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+                g_sensor.vib_alarm = 0;
+                rt_mutex_release(&g_sensor_mutex);
+            }
+        }
+
+        rt_thread_mdelay(VIB_SAMPLE_PERIOD_MS);
+    }
+}
+
+/* ==================== 温度监测线程 ==================== */
+/*
+ * DS18B20 OneWire 忙等隔离在低优先级独立线程。
+ * 检测到温度超阈值立即触发报警。
+ */
+static void temp_monitor_thread_entry(void *parameter)
+{
+    while (1)
+    {
+        feed_dog();
+        int32_t temp = ds18b20_read_temperature();
+        feed_dog();
+
+        /* 串口打印温度 */
+        {
+            int sign = (temp < 0) ? -1 : 1;
+            int32_t abs_temp = temp * sign;
+            rt_kprintf("DS18B20 Temp: %s%d.%d C\n",
+                       sign < 0 ? "-" : "", abs_temp / 10, abs_temp % 10);
+        }
+
+        /* 更新共享数据 + 报警边沿检测 */
+        rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+        g_sensor.temp_raw = temp;
+
+        int was_normal = !g_sensor.temp_alarm && (temp >= TEMP_ALARM_THRESHOLD);
+        g_sensor.temp_alarm = (temp >= TEMP_ALARM_THRESHOLD) ? 1 : 0;
+        rt_mutex_release(&g_sensor_mutex);
+
+        if (was_normal) {
+            int sign = (temp < 0) ? -1 : 1;
+            int32_t abs_t = temp * sign;
+            rt_kprintf("[ALARM] Temperature: %s%d.%d C >= threshold=%d.%d C\n",
+                       sign < 0 ? "-" : "", abs_t / 10, abs_t % 10,
+                       TEMP_ALARM_THRESHOLD / 10, TEMP_ALARM_THRESHOLD % 10);
+            trigger_alarm();
+        }
+
+        rt_thread_mdelay(TEMP_SAMPLE_PERIOD_MS);
+    }
+}
+
+/* ==================== INA219 电参数读取与串口输出（主线程） ==================== */
+/*
+ * INA219 电流检测也在主循环里完成，检测到低电流同样立即触发报警。
+ */
+static void ina219_read_and_print(void)
+{
+    float voltage = ina219_get_bus_voltage(&g_ina219_dev);
+    float current = ina219_get_current(&g_ina219_dev);
+    float power   = ina219_get_power(&g_ina219_dev);
+
+    /* 打印电压/电流/功率（rt_kprintf 不支持 %f，手动拆分整数小数） */
+    {
+        float vals[3] = {voltage, current, power};
+        int parts[3][3];
+        for (int i = 0; i < 3; i++) {
+            parts[i][0] = (vals[i] < 0) ? -1 : 1;
+            float abs_v = vals[i] * parts[i][0];
+            parts[i][1] = (int)abs_v;
+            parts[i][2] = (int)((abs_v - parts[i][1]) * 1000 + 0.5f);
+            if (parts[i][2] >= 1000) { parts[i][1]++; parts[i][2] = 0; }
+        }
+        rt_kprintf("Bus Voltage: %s%d.%03d V, Current: %s%d.%03d A, Power: %s%d.%03d W\n",
+                   parts[0][0] < 0 ? "-" : "", parts[0][1], parts[0][2],
+                   parts[1][0] < 0 ? "-" : "", parts[1][1], parts[1][2],
+                   parts[2][0] < 0 ? "-" : "", parts[2][1], parts[2][2]);
+    }
+
+    /* 电流报警判断 + 边沿检测触发 */
+    {
+        int cur_ma = (int)((current < 0 ? -current : current) * 1000 + 0.5f);
+
+        rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+        int was_normal = !g_sensor.cur_alarm && (cur_ma <= CUR_ALARM_THRESHOLD);
+        g_sensor.cur_alarm = (cur_ma <= CUR_ALARM_THRESHOLD) ? 1 : 0;
+        rt_mutex_release(&g_sensor_mutex);
+
+        if (was_normal) {
+            rt_kprintf("[ALARM] Current: %d mA <= threshold=%d mA\n",
+                       cur_ma, CUR_ALARM_THRESHOLD);
+            trigger_alarm();
+        }
+    }
+}
+
+/* ==================== LCD 显示更新（主线程调用） ==================== */
+static void lcd_display_update(void)
+{
+    struct pump_display_data disp;
+
+    rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+    disp.alarm_active = g_sensor.alarm_active;
+    disp.vib_alarm    = g_sensor.vib_alarm;
+    disp.temp_alarm   = g_sensor.temp_alarm;
+    disp.cur_alarm    = g_sensor.cur_alarm;
+    disp.vib_sq_sum   = g_sensor.vib_sq_sum;
+    disp.temp_raw     = g_sensor.temp_raw;
+    rt_mutex_release(&g_sensor_mutex);
+
+    /* cur_ma 从 INA219 读数计算（仅在主线程访问 g_ina219_dev，无需锁） */
+    {
+        float current = ina219_get_current(&g_ina219_dev);
+        disp.cur_ma = (int)((current < 0 ? -current : current) * 1000 + 0.5f);
+    }
+
+    pump_display_update(&disp);
+}
+
+/* ==================== SPI 通信（主线程调用） ==================== */
+static void spi_communicate(void)
+{
+    struct mpu6xxx_3axes accel;
+    uint8_t recv_cmd;
+
+    rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+    accel = g_sensor.accel;
+    rt_mutex_release(&g_sensor_mutex);
+
+    spi_sender_send_accel(accel.x,
+                          accel.y,
+                          accel.z,
+                          0,      /* alarm 状态 */
+                          0,      /* pump_state */
+                          &recv_cmd);
+
+    if (recv_cmd == 0x01) {
+        LOG_D("Slave cmd: START PUMP");
+    } else if (recv_cmd == 0x00) {
+        LOG_D("Slave cmd: STOP PUMP");
+    }
+}
+
+/* ==================== 系统硬件初始化 ==================== */
 static int system_hw_init(void)
 {
     rt_err_t ret;
@@ -51,7 +325,7 @@ static int system_hw_init(void)
 
     /* 3. INA219 电压/电流监测初始化 */
     LOG_I("--- Init INA219 ---");
-    ret = ina219_init(&ina219_dev, INA219_I2C_BUS_NAME, INA219_ADDR);
+    ret = ina219_init(&g_ina219_dev, INA219_I2C_BUS_NAME, INA219_ADDR);
     if (ret != RT_EOK) {
         LOG_E("INA219 init failed, ret=%d", ret);
     }
@@ -71,185 +345,98 @@ static int system_hw_init(void)
         LCD_Clear(BLACK);
     }
 
-    /*
-     * LVGL 由 RT-Thread LVGL 移植层自动初始化：
-     *   lv_rt_thread_port.c → INIT_ENV_EXPORT → lvgl_thread_init()
-     *   创建专用 LVGL 线程，在线程内调用 lv_port_disp/indev/user_gui_init()
-     *   不需要在 main 中重复初始化，否则会导致双重注册和线程冲突。
-     */
+    /* 6. 传感器共享数据互斥锁初始化 */
+    if (rt_mutex_init(&g_sensor_mutex, "sensor_mtx", RT_IPC_FLAG_FIFO) != RT_EOK) {
+        LOG_E("Sensor mutex init failed!");
+        return -RT_ERROR;
+    }
+
     LOG_I("=== System HW Init Complete ===");
     return RT_EOK;
 }
 
-/* ==================== 传感器数据采集与报警判断 ==================== */
-static void sensor_read_all(void)
+/* ==================== 创建子线程 ==================== */
+static void create_threads(void)
 {
-    int vib_alarm = 0, temp_alarm = 0, cur_alarm = 0;
+    rt_thread_t tid;
 
-    /* ---- 1. MPU6050 振动加速度 ---- */
-    if (mpu6050_read_data(&accel_data) == 0) {
-        int32_t sq_sum = (int32_t)accel_data.x * accel_data.x
-                       + (int32_t)accel_data.y * accel_data.y
-                       + (int32_t)accel_data.z * accel_data.z;
-        LOG_D("ACC: x=%d, y=%d, z=%d, sq_sum=%d",
-              accel_data.x, accel_data.y, accel_data.z, sq_sum);
-
-        if (sq_sum > VIB_ALARM_THRESHOLD) {
-            vib_alarm = 1;
-        }
-    }
-
-    /* ---- 2. INA219 电压/电流 ---- */
-    float voltage = ina219_get_bus_voltage(&ina219_dev);
-    float current = ina219_get_current(&ina219_dev);
-    float power   = ina219_get_power(&ina219_dev);
-
-    /* 打印电压/电流/功率（rt_kprintf 不支持 %f，手动拆分整数小数） */
+    /* 振动监测线程 — 高优先级 50Hz，振动超标立即触发报警 */
+    tid = rt_thread_create("vib_mon",
+                           vib_monitor_thread_entry, RT_NULL,
+                           VIB_THREAD_STACK_SIZE,
+                           VIB_THREAD_PRIORITY, VIB_THREAD_TICK);
+    if (tid)
     {
-        float vals[3] = {voltage, current, power};
-        int parts[3][3];
-        for (int i = 0; i < 3; i++) {
-            parts[i][0] = (vals[i] < 0) ? -1 : 1;
-            float abs_v = vals[i] * parts[i][0];
-            parts[i][1] = (int)abs_v;
-            parts[i][2] = (int)((abs_v - parts[i][1]) * 1000 + 0.5f);
-            if (parts[i][2] >= 1000) { parts[i][1]++; parts[i][2] = 0; }
-        }
-        rt_kprintf("Bus Voltage: %s%d.%03d V, Current: %s%d.%03d A, Power: %s%d.%03d W\n",
-                   parts[0][0] < 0 ? "-" : "", parts[0][1], parts[0][2],
-                   parts[1][0] < 0 ? "-" : "", parts[1][1], parts[1][2],
-                   parts[2][0] < 0 ? "-" : "", parts[2][1], parts[2][2]);
+        rt_thread_startup(tid);
+        LOG_I("Vibration monitor thread started (priority=%d, period=%dms)",
+              VIB_THREAD_PRIORITY, VIB_SAMPLE_PERIOD_MS);
     }
-
-    /* 电流报警判断：取绝对值，低于或等于阈值即触发 */
+    else
     {
-        int cur_ma = (int)((current < 0 ? -current : current) * 1000 + 0.5f);
-        if (cur_ma <= CUR_ALARM_THRESHOLD) {
-            cur_alarm = 1;
-        }
+        LOG_E("Failed to create vib_mon thread!");
     }
 
-    /* ---- 3. DS18B20 温度（阻塞约 750ms，读前喂狗） ---- */
-    feed_dog();
-    int32_t temp_raw = ds18b20_read_temperature();
+    /* 温度监测线程 — 低优先级 0.5Hz，温度超标立即触发报警 */
+    tid = rt_thread_create("temp_mon",
+                           temp_monitor_thread_entry, RT_NULL,
+                           TEMP_THREAD_STACK_SIZE,
+                           TEMP_THREAD_PRIORITY, TEMP_THREAD_TICK);
+    if (tid)
     {
-        int sign = (temp_raw < 0) ? -1 : 1;
-        int32_t abs_temp = temp_raw * sign;
-        int int_part = abs_temp / 10;
-        int dec_part = abs_temp % 10;
-        rt_kprintf("DS18B20 Temp: %s%d.%d C\n",
-                   sign < 0 ? "-" : "", int_part, dec_part);
+        rt_thread_startup(tid);
+        LOG_I("Temperature monitor thread started (priority=%d, period=%dms)",
+              TEMP_THREAD_PRIORITY, TEMP_SAMPLE_PERIOD_MS);
     }
-    feed_dog();
-
-    /* 温度报警判断 */
-    if (temp_raw >= TEMP_ALARM_THRESHOLD) {
-        temp_alarm = 1;
-    }
-
-    /* ---- 报警逻辑 ----
-     * 开启：任一传感器触发（振动/温度/电流）
-     * 解除：仅判断振动和温度是否恢复。电流在报警期间为 0 是因为
-     *       水泵被关停，并非独立故障，不阻止解除报警。          */
-    if (vib_alarm || temp_alarm || cur_alarm) {
-        /* 打印每条报警信息 */
-        if (vib_alarm) {
-            int32_t sq = (int32_t)accel_data.x * accel_data.x
-                       + (int32_t)accel_data.y * accel_data.y
-                       + (int32_t)accel_data.z * accel_data.z;
-            rt_kprintf("[ALARM] Vibration: sq_sum=%d > threshold=%d\n",
-                       sq, VIB_ALARM_THRESHOLD);
-        }
-        if (temp_alarm) {
-            rt_kprintf("[ALARM] Temperature: %d.%d C >= threshold=%d.%d C\n",
-                       temp_raw / 10, (temp_raw < 0 ? -temp_raw : temp_raw) % 10,
-                       TEMP_ALARM_THRESHOLD / 10, TEMP_ALARM_THRESHOLD % 10);
-        }
-        if (cur_alarm) {
-            int cur_ma = (int)((current < 0 ? -current : current) * 1000 + 0.5f);
-            rt_kprintf("[ALARM] Current: %d mA <= threshold=%d mA\n",
-                       cur_ma, CUR_ALARM_THRESHOLD);
-        }
-
-        /* 避免重复开启 */
-        if (!alarm_active) {
-            alarm_start();
-            alarm_active = 1;
-            rt_kprintf("[ALARM] >>> ALARM ON <<<\n");
-        }
-    }
-
-    /* 解除报警：只看振动和温度，电流因水泵关停变为 0 不阻止解除 */
-    if (alarm_active && !vib_alarm && !temp_alarm) {
-        alarm_stop();
-        alarm_active = 0;
-        rt_kprintf("[ALARM] All sensors normal, alarm cleared\n");
-    }
-
-    /* ---- 更新 LCD 显示（通过互斥锁传给 LVGL 线程） ---- */
+    else
     {
-        struct pump_display_data disp;
-        disp.alarm_active = alarm_active;
-        disp.vib_alarm    = vib_alarm;
-        disp.temp_alarm   = temp_alarm;
-        disp.cur_alarm    = cur_alarm;
-        disp.vib_sq_sum   = (int32_t)accel_data.x * accel_data.x
-                          + (int32_t)accel_data.y * accel_data.y
-                          + (int32_t)accel_data.z * accel_data.z;
-        disp.temp_raw     = temp_raw;
-        disp.cur_ma       = (int)((current < 0 ? -current : current) * 1000 + 0.5f);
-        pump_display_update(&disp);
-    }
-
-    /* 采样间隔 1 秒，拆成 5×200ms 避免长时间不喂狗 */
-//    for (int i = 0; i < 5; i++) {
-//        rt_thread_mdelay(200);
-//        feed_dog();
-//    }
-}
-
-/* ==================== SPI 通信 ==================== */
-static void spi_communicate(void)
-{
-    uint8_t recv_cmd;
-    spi_sender_send_accel(accel_data.x,
-                          accel_data.y,
-                          accel_data.z,
-                          0,      /* alarm 状态，后续业务逻辑确定 */
-                          0,      /* pump_state，后续业务逻辑确定 */
-                          &recv_cmd);
-
-    if (recv_cmd == 0x01) {
-        LOG_D("Slave cmd: START PUMP");
-    } else if (recv_cmd == 0x00) {
-        LOG_D("Slave cmd: STOP PUMP");
+        LOG_E("Failed to create temp_mon thread!");
     }
 }
 
 /* ==================== 主入口 ==================== */
+/*
+ * 线程架构（3 线程 + 事件驱动报警）：
+ *
+ *   vib_mon  (pri 8,  20ms)   — MPU6050 @ 50Hz，超标 → 立即 trigger_alarm()
+ *   main     (pri 10, 500ms)  — INA219 + 报警解除 + LCD + SPI
+ *   temp_mon (pri 15, 2000ms) — DS18B20 @ 0.5Hz，超标 → 立即 trigger_alarm()
+ *   LVGL     (pri 20)         — 独立 GUI 刷新
+ *
+ * 关键改进：
+ *   - 报警触发从主循环轮询（~500ms 延迟）改为事件驱动（~20ms 延迟）
+ *   - 各传感器线程检测到异常后直接调用 trigger_alarm()，硬件立即响应
+ *   - 报警解除仍在主循环中完成（温度/振动恢复慢，不需毫秒级响应）
+ */
 int main(void)
 {
-    LOG_I("PUMP-1 System Starting...");
+    LOG_I("PUMP-1 System Starting (multi-thread, event-driven alarm)...");
 
     /* 硬件初始化（一次性） */
     system_hw_init();
 
-    /* 主循环 */
+    /* 启动传感器子线程 */
+    create_threads();
+
+    /* 主循环：INA219 采集 + 报警解除判定 + LCD 更新 + SPI 通信 */
     while (1)
     {
         /* 喂狗——防止硬件看门狗在正常运行时复位 */
         feed_dog();
 
-        /* LVGL 由独立线程驱动（lv_rt_thread_port.c），不需在主循环重复调用 */
+        /* 1. INA219 电压/电流/功率读取并打印（电流超标立即触发报警） */
+        ina219_read_and_print();
 
-        /* 传感器数据采集 */
-        sensor_read_all();
+        /* 2. 报警解除判定（各传感器均恢复时解除，每 500ms 检查一次即可） */
+        try_clear_alarm();
 
-        /* SPI 通信——发送数据并接收从机指令 */
-       // spi_communicate();
+        /* 3. 更新 LCD 显示数据 */
+        lcd_display_update();
 
-        /* 主循环周期约 500ms */
-        rt_thread_mdelay(500);
+        /* 4. SPI 通信——发送数据并接收从机指令（按需启用） */
+        // spi_communicate();
+
+        /* 报警触发已由各传感器线程事件驱动，主循环保持 500ms 足够 */
+        rt_thread_mdelay(MAIN_LOOP_PERIOD_MS);
     }
 
     return RT_EOK;
