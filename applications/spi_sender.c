@@ -1,4 +1,13 @@
-
+/*
+ * Copyright (c) 2006-2021, RT-Thread Development Team
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * Change Logs:
+ * Date           Author       Notes
+ * 2026-05-16     34069       the first version
+ * 2026-06-01     34069       v2: 26B frame with full sensor data, dual-direction validation
+ */
 
 #include "spi_sender.h"
 #include <rtthread.h>
@@ -16,8 +25,6 @@
 #define SPI_DEVICE_NAME     "spi10"             /* 挂载到 spi1 上的设备 0 */
 #define SPI_CS_PIN          GET_PIN(A, 4)       /* 片选引脚 PA4 */
 
-#define JSON_BUF_SIZE       256
-
 static struct rt_spi_device *spi_dev = RT_NULL;  /* 指向挂载好的 SPI 设备 */
 
 /**
@@ -32,27 +39,26 @@ int spi_sender_init(void)
         return -RT_ENOMEM;
     }
 
-
-    if ( rt_spi_bus_attach_device(
+    if (rt_spi_bus_attach_device(
         spi_dev,
         SPI_DEVICE_NAME,
         SPI_BUS_NAME,
-        RT_NULL) != RT_EOK){
+        RT_NULL) != RT_EOK) {
         LOG_E("Failed to attach SPI device %s to bus %s", SPI_DEVICE_NAME, SPI_BUS_NAME);
         rt_free(spi_dev);
         spi_dev = RT_NULL;
         return -RT_ERROR;
     }
 
-
-    /* ===== 新增：手动 CS GPIO 初始化 ===== */
+    /* 2. 手动 CS GPIO 初始化 */
     rt_pin_mode(SPI_CS_PIN, PIN_MODE_OUTPUT);
     rt_pin_write(SPI_CS_PIN, PIN_HIGH);
-    /* 3. 配置 SPI 参数：模式 0，8 位数据，5MHz */
+
+    /* 3. 配置 SPI 参数：主模式, mode=0, MSB, 8-bit, 5MHz */
     struct rt_spi_configuration cfg = {
-        .mode      = RT_SPI_MASTER | RT_SPI_MODE_0 | RT_SPI_MSB,
+        .mode       = RT_SPI_MASTER | RT_SPI_MODE_0 | RT_SPI_MSB,
         .data_width = 8,
-        .max_hz    =  1000 * 1000,
+        .max_hz     = 5 * 1000 * 1000,   /* 5MHz: 26B×8bit/5MHz ≈ 42μs */
     };
     if (rt_spi_configure(spi_dev, &cfg) != RT_EOK) {
         LOG_E("Failed to configure SPI device %s", SPI_DEVICE_NAME);
@@ -61,14 +67,16 @@ int spi_sender_init(void)
         return -RT_ERROR;
     }
 
-    LOG_I("SPI sender ready: bus=%s, device=%s, CS=PA4, mode=0, 5MHz",
-          SPI_BUS_NAME, SPI_DEVICE_NAME);
+    LOG_I("SPI sender ready: bus=%s, device=%s, CS=PA4, mode=0, 5MHz, frame=%uB (26B expected)",
+          SPI_BUS_NAME, SPI_DEVICE_NAME, (unsigned)sizeof(pump_frame_t));
 
     return RT_EOK;
 }
 
-
-
+/**
+ * @brief 底层帧传输：CS拉低 → 全双工传输 → CS拉高
+ * @return 传输成功返回 RT_EOK
+ */
 static int send_frame(pump_frame_t *frame, slave_ctrl_frame_t *recv)
 {
     if (spi_dev == RT_NULL)
@@ -77,48 +85,76 @@ static int send_frame(pump_frame_t *frame, slave_ctrl_frame_t *recv)
     rt_pin_write(SPI_CS_PIN, PIN_LOW);
     rt_hw_us_delay(20);
 
-    // 全双工传输：发送 pump_frame_t，同时接收 slave_ctrl_frame_t
-    rt_err_t ret = rt_spi_transfer(spi_dev,
-                                   frame,
-                                   recv,
-                                   sizeof(pump_frame_t)); // 16字节
+    /* 全双工传输 26 字节：发送主控数据，同时接收从机控制帧 */
+    rt_ssize_t ret = rt_spi_transfer(spi_dev,
+                                     frame,
+                                     recv,
+                                     sizeof(pump_frame_t));
 
     rt_hw_us_delay(20);
     rt_pin_write(SPI_CS_PIN, PIN_HIGH);
 
     if (ret == sizeof(pump_frame_t)) {
-        LOG_D("SPI frame sent, received %d bytes", ret);
         return RT_EOK;
     }
-    LOG_E("SPI send failed");
+
+    LOG_E("SPI transfer failed: expected %u bytes, got %d",
+          (unsigned)sizeof(pump_frame_t), (int)ret);
     return -RT_ERROR;
 }
 
 /**
- * @brief 发送加速度数据（JSON 格式）
+ * @brief  通过 SPI 全双工发送完整传感器数据帧，并接收从机控制命令
+ *
+ * 帧格式参见 spi_sender.h 中的 pump_frame_t / slave_ctrl_frame_t 定义。
+ * 接收到的从机帧会同时校验 head 和 tail 魔数，两者都匹配才接受 cmd，
+ * 否则返回 0xFF（无效命令）。
  */
-void spi_sender_send_accel(int16_t ax, int16_t ay, int16_t az, int16_t triggered,
-                           uint8_t pump_state, uint8_t *recv_cmd)
+void spi_sender_send_full(int16_t ax, int16_t ay, int16_t az,
+                          uint32_t sq_sum,
+                          int16_t temp, int16_t current_ma,
+                          uint16_t voltage_mv, uint16_t power_mw,
+                          uint8_t alarm_reason, uint8_t sensor_fault,
+                          uint8_t pump_state,
+                          uint8_t *recv_cmd)
 {
+    /* ── 构建主控发送帧 ── */
     pump_frame_t frame;
-    frame.head = 0xAA55;
-    frame.acc_x = ax;
-    frame.acc_y = ay;
-    frame.acc_z = az;
-    frame.sq_sum = ax * ax + ay * ay + az * az;
-    frame.alarm = triggered;
-    frame.pump_state = pump_state;
-    frame.tail = 0x55AA;
+    memset(&frame, 0, sizeof(frame));
 
-    slave_ctrl_frame_t recv = {0};
-    send_frame(&frame, &recv);
+    frame.head         = 0xAA55;
+    frame.acc_x        = ax;
+    frame.acc_y        = ay;
+    frame.acc_z        = az;
+    frame.sq_sum       = sq_sum;
+    frame.temp         = temp;
+    frame.current_ma   = current_ma;
+    frame.voltage_mv   = voltage_mv;
+    frame.power_mw     = power_mw;
+    frame.alarm_reason = alarm_reason;
+    frame.sensor_fault = sensor_fault;
+    frame.pump_state   = pump_state;
+    frame.reserved     = 0;
+    frame.tail         = 0x55AA;
 
-    // 修改此处：检查 0xAA55
-    if (recv.head == 0xAA55) {
-        *recv_cmd = recv.cmd;   // 0x01 启动，0x00 停止
+    /* ── 全双工传输 ── */
+    slave_ctrl_frame_t recv;
+    memset(&recv, 0, sizeof(recv));
+
+    if (send_frame(&frame, &recv) != RT_EOK) {
+        *recv_cmd = 0xFF;
+        return;
+    }
+
+    /* ── 验证接收帧完整性 ── */
+    if (recv.head == 0x55AA && recv.tail == 0xAA55) {
+        *recv_cmd = recv.cmd;    /* 0x01=启动, 0x00=停止 */
+        LOG_D("Slave response: cmd=0x%02X", recv.cmd);
     } else {
-        // 打印出错时的实际头部值，便于观察
-         LOG_W("SPI recv head error: 0x%04X", recv.head);
-        *recv_cmd = 0xFF;       // 无效命令
+        if (recv.head != 0x55AA)
+            LOG_W("SPI recv head error: 0x%04X (expected 0x55AA)", recv.head);
+        if (recv.tail != 0xAA55)
+            LOG_W("SPI recv tail error: 0x%04X (expected 0xAA55)", recv.tail);
+        *recv_cmd = 0xFF;
     }
 }

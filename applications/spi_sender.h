@@ -6,60 +6,77 @@
  * Change Logs:
  * Date           Author       Notes
  * 2026-05-16     34069       the first version
+ * 2026-06-01     34069       v2: 26B frame with temp/cur/volt/power/alarm_reason/sensor_fault
  */
-//#ifndef APPLICATIONS_SPI_SENDER_H_
-//#define APPLICATIONS_SPI_SENDER_H_
-//
-//#include <rtthread.h>
-//
-//int spi_sender_init(void);
-//void spi_sender_send_accel(int16_t ax, int16_t ay, int16_t az,int16_t triggered);
-//
-//
-//#endif /* APPLICATIONS_SPI_SENDER_H_ */
-
 #ifndef __SPI_SENDER_H__
 #define __SPI_SENDER_H__
 
-/* ================= 新增：传感器状态宏定义 ================= */
-#define ALARM_NORMAL       0
-#define ALARM_VIB_ABNORMAL 1
-#define ALARM_INIT_FAIL    2
-#define ALARM_READ_FAIL    3
-
 #include <rtthread.h>
 
+/* ==================== 报警原因位标志 ==================== */
+#define ALARM_REASON_VIB   0x01   /* 振动超标 */
+#define ALARM_REASON_TEMP  0x02   /* 温度过高 */
+#define ALARM_REASON_CUR   0x04   /* 电流过低(空转) */
+
+/* ==================== 传感器故障位标志 ==================== */
+#define SENSOR_FAULT_MPU6050  0x01  /* MPU6050 加速度传感器故障 */
+#define SENSOR_FAULT_DS18B20  0x02  /* DS18B20 温度传感器故障 */
+#define SENSOR_FAULT_INA219   0x04  /* INA219 电流传感器故障 */
+
+/* ==================== 水泵状态标志 ==================== */
+#define PUMP_STATE_RESET_NOTIFY  0x80  /* bit7: 主控复位通知 */
+
+/* ==================== 主控→从机 数据帧 (26 字节, packed) ==================== */
 typedef struct __attribute__((packed))
 {
-    uint16_t head;
+    uint16_t head;          /* 0xAA55                      — 偏移 0 */
+    int16_t  acc_x;         /* X 轴加速度                   — 偏移 2 */
+    int16_t  acc_y;         /* Y 轴加速度                   — 偏移 4 */
+    int16_t  acc_z;         /* Z 轴加速度                   — 偏移 6 */
+    uint32_t sq_sum;        /* 加速度平方和 (振动幅值)        — 偏移 8 */
+    int16_t  temp;          /* 温度, 单位 0.1°C             — 偏移 12 */
+    int16_t  current_ma;    /* 电流, 单位 mA                — 偏移 14 */
+    uint16_t voltage_mv;    /* 电压, 单位 mV                — 偏移 16 */
+    uint16_t power_mw;      /* 功率, 单位 mW                — 偏移 18 */
+    uint8_t  alarm_reason;  /* 报警原因位标志                — 偏移 20 */
+    uint8_t  sensor_fault;  /* 传感器故障位标志              — 偏移 21 */
+    uint8_t  pump_state;    /* 水泵状态 (bit7=复位通知)      — 偏移 22 */
+    uint8_t  reserved;      /* 保留对齐                     — 偏移 23 */
+    uint16_t tail;          /* 0x55AA                      — 偏移 24 */
+} pump_frame_t;             /* 总计 26 字节 */
 
-    int16_t acc_x;
-    int16_t acc_y;
-    int16_t acc_z;
+/* ==================== 从机→主控 控制帧 (26 字节, packed) ==================== */
+typedef struct __attribute__((packed))
+{
+    uint16_t head;          /* 0x55AA            — 偏移 0 */
+    uint8_t  cmd;           /* 0x01=启动, 0x00=停止 — 偏移 2 */
+    uint8_t  flags;         /* 保留标志位           — 偏移 3 */
+    uint8_t  reserve[20];   /* 填充至 26 字节      — 偏移 4 */
+    uint16_t tail;          /* 0xAA55            — 偏移 24 */
+} slave_ctrl_frame_t;       /* 总计 26 字节 */
 
-    uint32_t sq_sum;
-
-    uint8_t alarm;
-
-    uint8_t pump_state;
-
-    uint16_t tail;
-
-} pump_frame_t;
-
-
-typedef struct __attribute__((packed)) {
-    uint16_t head;      // 固定 0x55AA
-    uint8_t  cmd;       // 0x01启动，0x00停止
-    uint8_t  reserve[13]; // 填充至16字节
-} slave_ctrl_frame_t;
-
+/* ==================== API 函数 ==================== */
 int spi_sender_init(void);
 
-void spi_sender_send_accel(int16_t ax, int16_t ay, int16_t az, int16_t triggered,
-                           uint8_t pump_state, uint8_t *recv_cmd);
-// 新增：专门用于发送传感器异常状态的精简函数
-void spi_sender_send_sensor_status(uint8_t status);
+/**
+ * @brief  通过 SPI 全双工发送完整传感器数据，并接收从机控制命令
+ * @param  ax, ay, az  三轴加速度原始值
+ * @param  sq_sum      加速度平方和
+ * @param  temp        温度 (0.1°C 单位)
+ * @param  current_ma  电流 (mA 单位)
+ * @param  voltage_mv  电压 (mV 单位)
+ * @param  power_mw    功率 (mW 单位)
+ * @param  alarm_reason 报警原因位标志 (ALARM_REASON_VIB|TEMP|CUR)
+ * @param  sensor_fault 传感器故障位标志 (SENSOR_FAULT_MPU6050|DS18B20|INA219)
+ * @param  pump_state  水泵状态 (bit7=复位通知)
+ * @param  recv_cmd    输出: 从机返回的命令 (0x01=启动, 0x00=停止, 0xFF=无效)
+ */
+void spi_sender_send_full(int16_t ax, int16_t ay, int16_t az,
+                          uint32_t sq_sum,
+                          int16_t temp, int16_t current_ma,
+                          uint16_t voltage_mv, uint16_t power_mw,
+                          uint8_t alarm_reason, uint8_t sensor_fault,
+                          uint8_t pump_state,
+                          uint8_t *recv_cmd);
 
-#endif
-
+#endif /* __SPI_SENDER_H__ */

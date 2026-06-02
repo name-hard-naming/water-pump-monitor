@@ -11,6 +11,7 @@
 #include "lv_conf.h"
 #include "lvgl.h"
 #include "lcd_ili9341.h"
+#include "spi_sender.h"   /* ALARM_REASON_* / SENSOR_FAULT_* 常量 */
 #include <rtthread.h>
 
 /****************************
@@ -124,15 +125,23 @@ static void display_refresh(void)
         int offset = 0;
         offset += rt_snprintf(reason_buf + offset, sizeof(reason_buf) - offset,
                               "原因");
-        if (d.vib_alarm)
+
+        /* 使用 alarm_reason 位标志（优先于旧版独立标志） */
+        if (d.alarm_reason & ALARM_REASON_VIB)
             offset += rt_snprintf(reason_buf + offset, sizeof(reason_buf) - offset,
                                   "\n水泵异常振动");
-        if (d.cur_alarm)
+        if (d.alarm_reason & ALARM_REASON_CUR)
             offset += rt_snprintf(reason_buf + offset, sizeof(reason_buf) - offset,
                                   "\n水泵空转");
-        if (d.temp_alarm)
+        if (d.alarm_reason & ALARM_REASON_TEMP)
             offset += rt_snprintf(reason_buf + offset, sizeof(reason_buf) - offset,
                                   "\n水泵温度过高");
+
+        /* 远程停止（无传感器原因） */
+        if (d.alarm_reason == 0) {
+            offset += rt_snprintf(reason_buf + offset, sizeof(reason_buf) - offset,
+                                  "\n远程控制停止");
+        }
 
         lv_label_set_text(reason_label, reason_buf);
         /* 原因紧挨"水泵已经停止"下方，隔一个中文字宽（16px） */
@@ -144,11 +153,32 @@ static void display_refresh(void)
         /* ========== 正常模式：绿底白字 ========== */
         lv_obj_add_flag(reason_label, LV_OBJ_FLAG_HIDDEN);
 
-        lv_label_set_text(title_label, "正常运行");
-        lv_obj_set_style_text_color(title_label, lv_color_hex(0xFFFF00), 0);
-        lv_obj_clear_flag(title_label, LV_OBJ_FLAG_HIDDEN);
+        /* 传感器故障检查 */
+        if (d.sensor_fault != 0) {
+            char fault_buf[96];
+            int foff = 0;
+            foff += rt_snprintf(fault_buf + foff, sizeof(fault_buf) - foff,
+                                "传感器故障");
+            if (d.sensor_fault & SENSOR_FAULT_MPU6050)
+                foff += rt_snprintf(fault_buf + foff, sizeof(fault_buf) - foff,
+                                    "\nMPU6050异常");
+            if (d.sensor_fault & SENSOR_FAULT_DS18B20)
+                foff += rt_snprintf(fault_buf + foff, sizeof(fault_buf) - foff,
+                                    "\nDS18B20异常");
+            if (d.sensor_fault & SENSOR_FAULT_INA219)
+                foff += rt_snprintf(fault_buf + foff, sizeof(fault_buf) - foff,
+                                    "\nINA219异常");
 
-        lv_obj_set_style_bg_color(lv_scr_act(), lv_color_hex(0x006000), LV_PART_MAIN);
+            lv_label_set_text(title_label, fault_buf);
+            lv_obj_set_style_text_color(title_label, lv_color_hex(0xFFA500), 0); /* 橙色 */
+            lv_obj_clear_flag(title_label, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_style_bg_color(lv_scr_act(), lv_color_hex(0x4A2000), LV_PART_MAIN); /* 暗橙底 */
+        } else {
+            lv_label_set_text(title_label, "正常运行");
+            lv_obj_set_style_text_color(title_label, lv_color_hex(0xFFFF00), 0);
+            lv_obj_clear_flag(title_label, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_style_bg_color(lv_scr_act(), lv_color_hex(0x006000), LV_PART_MAIN);
+        }
     }
 }
 

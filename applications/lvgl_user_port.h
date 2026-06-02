@@ -23,6 +23,10 @@ struct pump_display_data {
     int32_t  vib_sq_sum;      /* 振动加速度平方和 */
     int32_t  temp_raw;        /* 温度 0.1°C */
     int      cur_ma;          /* 电流 mA */
+    uint8_t  alarm_reason;    /* 报警原因位标志 (ALARM_REASON_VIB|TEMP|CUR) */
+    uint8_t  sensor_fault;    /* 传感器故障位标志 (SENSOR_FAULT_MPU6050|DS18B20|INA219) */
+    uint16_t voltage_mv;      /* 电压 mV */
+    uint16_t power_mw;        /* 功率 mW */
 };
 
 void lv_port_disp_init(void);
