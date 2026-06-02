@@ -58,7 +58,7 @@ int spi_sender_init(void)
     struct rt_spi_configuration cfg = {
         .mode       = RT_SPI_MASTER | RT_SPI_MODE_0 | RT_SPI_MSB,
         .data_width = 8,
-        .max_hz     = 5 * 1000 * 1000,   /* 5MHz: 26B×8bit/5MHz ≈ 42μs */
+        .max_hz     = 2 * 1000 * 1000,   /* 2MHz: 降频以提高抗干扰能力 */
     };
     if (rt_spi_configure(spi_dev, &cfg) != RT_EOK) {
         LOG_E("Failed to configure SPI device %s", SPI_DEVICE_NAME);
@@ -83,7 +83,7 @@ static int send_frame(pump_frame_t *frame, slave_ctrl_frame_t *recv)
         return -RT_ERROR;
 
     rt_pin_write(SPI_CS_PIN, PIN_LOW);
-    rt_hw_us_delay(20);
+    rt_hw_us_delay(50);  /* CS 建立时间 50μs（原 20μs），给从机更多准备时间 */
 
     /* 全双工传输 26 字节：发送主控数据，同时接收从机控制帧 */
     rt_ssize_t ret = rt_spi_transfer(spi_dev,
@@ -91,7 +91,7 @@ static int send_frame(pump_frame_t *frame, slave_ctrl_frame_t *recv)
                                      recv,
                                      sizeof(pump_frame_t));
 
-    rt_hw_us_delay(20);
+    rt_hw_us_delay(50);  /* CS 保持时间 50μs（原 20μs），确保从机完成处理 */
     rt_pin_write(SPI_CS_PIN, PIN_HIGH);
 
     if (ret == sizeof(pump_frame_t)) {

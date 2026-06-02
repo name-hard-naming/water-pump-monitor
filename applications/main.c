@@ -56,7 +56,7 @@
 /* 空转重试循环参数 */
 #define RESTART_DELAY_CYCLES     6        /* 停泵等待 3s（6 × 500ms） */
 #define RESTART_GRACE_CYCLES     4        /* 重启后冷却 2s（4 × 500ms）后判断 */
-#define VIB_SPI_LCD_INTERVAL     25       /* 振动线程每 25 次采样做一次 SPI+LCD（500ms） */
+#define VIB_SPI_LCD_INTERVAL     10       /* 振动线程每 10 次采样做一次 SPI+LCD（200ms） */
 
 /* ==================== 统一共享传感器数据（互斥锁保护） ==================== */
 static struct rt_mutex g_sensor_mutex;
@@ -460,16 +460,25 @@ static void ina219_monitor_thread_entry(void *parameter)
                 int can_trigger = !vib && !temp && (grace == 0) && !user_stop;
 
                 if (!cur_alarm && current_low && can_trigger) {
-                    rt_kprintf("[ALARM] Current: %d mA <= threshold=%d mA (dry-run detected)\n",
-                               cur_ma, CUR_ALARM_THRESHOLD);
-
+                    /* 二次确认：持锁后重新检查 alarm_active。
+                     * 防止 vib/temp 线程在"读标志→写标志"窗口期内触发报警
+                     * 导致 alarm_reason 被错误混入 CUR 位。 */
                     rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
-                    g_sensor.cur_alarm     = 1;
-                    g_sensor.alarm_reason |= ALARM_REASON_CUR;
-                    g_sensor.restart_delay = RESTART_DELAY_CYCLES;
-                    rt_mutex_release(&g_sensor_mutex);
+                    if (!g_sensor.alarm_active) {
+                        g_sensor.cur_alarm     = 1;
+                        g_sensor.alarm_reason |= ALARM_REASON_CUR;
+                        g_sensor.restart_delay = RESTART_DELAY_CYCLES;
+                        rt_mutex_release(&g_sensor_mutex);
 
-                    trigger_alarm();
+                        rt_kprintf("[ALARM] Current: %d mA <= threshold=%d mA (dry-run detected)\n",
+                                   cur_ma, CUR_ALARM_THRESHOLD);
+                        trigger_alarm();
+                    } else {
+                        /* 其他传感器已抢先触发报警，放弃本次空转判定 */
+                        rt_mutex_release(&g_sensor_mutex);
+                        LOG_D("Dry-run check skipped: alarm already active (reason=0x%02X)",
+                              g_sensor.alarm_reason);
+                    }
                 }
                 /* 电流正常时确保 cur_alarm 清零 */
                 if (!current_low) {
