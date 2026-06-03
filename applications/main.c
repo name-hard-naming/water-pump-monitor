@@ -57,6 +57,8 @@
 #define RESTART_DELAY_CYCLES     6        /* 停泵等待 3s（6 × 500ms） */
 #define RESTART_GRACE_CYCLES     4        /* 重启后冷却 2s（4 × 500ms）后判断 */
 #define VIB_SPI_LCD_INTERVAL     10       /* 振动线程每 10 次采样做一次 SPI+LCD（200ms） */
+#define ALARM_MIN_HOLD_TICKS     (RT_TICK_PER_SECOND * 1)       /* 报警强制持续 1s，防停泵后振动消失立即解警 */
+#define POST_CLEAR_GRACE_TICKS   (RT_TICK_PER_SECOND * 2 / 10)  /* 解警后 0.2s 内不触发空转，等电流爬升 */
 
 /* ==================== 统一共享传感器数据（互斥锁保护） ==================== */
 static struct rt_mutex g_sensor_mutex;
@@ -83,6 +85,8 @@ static struct
     int      alarm_active;
     uint8_t  alarm_reason;       /* 位标志: ALARM_REASON_VIB|TEMP|CUR */
     uint8_t  sensor_fault;       /* 位标志: SENSOR_FAULT_MPU6050|DS18B20|INA219 */
+    rt_tick_t alarm_trigger_tick;/* 报警触发时刻（至少持续 ALARM_MIN_HOLD_TICKS 才可解警） */
+    rt_tick_t post_clear_tick;   /* 解警时刻（POST_CLEAR_GRACE_TICKS 内不触发空转） */
 
     /* ── 空转重试循环控制（ina219_mon 写入） ── */
     int      restart_delay;       /* 停泵倒计时（单位：INA219 采样周期） */
@@ -112,7 +116,8 @@ static void trigger_alarm(void)
 
     rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
     if (!g_sensor.alarm_active) {
-        g_sensor.alarm_active = 1;
+        g_sensor.alarm_active       = 1;
+        g_sensor.alarm_trigger_tick = rt_tick_get();
         should_start = 1;
     }
     rt_mutex_release(&g_sensor_mutex);
@@ -154,12 +159,18 @@ static void try_clear_alarm(void)
     rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
     if (g_sensor.alarm_active && !g_sensor.user_stop_request &&
         !g_sensor.vib_alarm && !g_sensor.temp_alarm && !g_sensor.cur_alarm) {
-        g_sensor.alarm_active  = 0;
-        g_sensor.alarm_reason  = 0;
-        g_sensor.sensor_fault  = 0;
-        g_sensor.restart_delay = 0;
-        g_sensor.grace         = 0;
-        should_clear = 1;
+
+        /* 强制报警区：触发后至少保持 ALARM_MIN_HOLD_TICKS（1s），
+           防止"停泵→振动消失→立即解警→重启→空转误判"的恶性循环 */
+        if (rt_tick_get() - g_sensor.alarm_trigger_tick >= ALARM_MIN_HOLD_TICKS) {
+            g_sensor.alarm_active     = 0;
+            g_sensor.alarm_reason     = 0;
+            g_sensor.sensor_fault     = 0;
+            g_sensor.restart_delay    = 0;
+            g_sensor.grace            = 0;
+            g_sensor.post_clear_tick  = rt_tick_get();  /* 记录解警时刻 */
+            should_clear = 1;
+        }
     }
     rt_mutex_release(&g_sensor_mutex);
 
@@ -172,7 +183,8 @@ static void try_clear_alarm(void)
         rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
         int any_new = g_sensor.vib_alarm || g_sensor.temp_alarm || g_sensor.cur_alarm;
         if (any_new && !g_sensor.alarm_active) {
-            g_sensor.alarm_active = 1;
+            g_sensor.alarm_active       = 1;
+            g_sensor.alarm_trigger_tick = rt_tick_get();
             rt_mutex_release(&g_sensor_mutex);
             rt_kprintf("[ALARM] New alarm during clear — re-triggering\n");
             alarm_start();
@@ -249,11 +261,12 @@ static void spi_communicate(void)
                     rt_kprintf("[ALARM] Remote start — clearing alarm\n");
                     alarm_stop();
                     rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
-                    g_sensor.alarm_active  = 0;
-                    g_sensor.alarm_reason  = 0;
-                    g_sensor.sensor_fault  = 0;
-                    g_sensor.restart_delay = 0;
-                    g_sensor.grace         = 0;
+                    g_sensor.alarm_active     = 0;
+                    g_sensor.alarm_reason     = 0;
+                    g_sensor.sensor_fault     = 0;
+                    g_sensor.restart_delay    = 0;
+                    g_sensor.grace            = 0;
+                    g_sensor.post_clear_tick  = rt_tick_get();  /* 解警后 0.2s 保护 */
                 }
                 rt_mutex_release(&g_sensor_mutex);
             } else if (recv_cmd == 0x00) {
@@ -261,9 +274,12 @@ static void spi_communicate(void)
                 rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
                 g_sensor.user_stop_request = 1;
                 if (!g_sensor.alarm_active) {
-                    g_sensor.alarm_reason = 0;  /* 远程停止无传感器原因 */
+                    g_sensor.alarm_reason       = 0;  /* 远程停止无传感器原因 */
+                    g_sensor.alarm_active       = 1;
+                    g_sensor.alarm_trigger_tick = rt_tick_get();
                     rt_mutex_release(&g_sensor_mutex);
-                    trigger_alarm();
+                    rt_kprintf("[ALARM] >>> ALARM ON (remote stop) <<<\n");
+                    alarm_start();
                 } else {
                     rt_mutex_release(&g_sensor_mutex);
                 }
@@ -326,6 +342,7 @@ static void vib_monitor_thread_entry(void *parameter)
 
             int over_threshold = (sq > VIB_ALARM_THRESHOLD);
             int was_alarm_before, was_normal, vib_recovered;
+            int should_trigger = 0;
 
             /* 更新共享数据 + 检测报警边沿 */
             rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
@@ -339,16 +356,30 @@ static void vib_monitor_thread_entry(void *parameter)
 
             if (was_normal) {
                 g_sensor.alarm_reason |= ALARM_REASON_VIB;
+                /* 原子设置 alarm_active + alarm_trigger_tick（与 alarm_reason
+                   同一锁内），消除与 ina_mon 的竞态：此前 reason 已设但 active
+                   未设，ina_mon 可能在窗口内误判空转 */
+                if (!g_sensor.alarm_active) {
+                    g_sensor.alarm_active       = 1;
+                    g_sensor.alarm_trigger_tick = rt_tick_get();
+                    should_trigger = 1;
+                }
             }
             if (vib_recovered) {
-                g_sensor.alarm_reason &= ~ALARM_REASON_VIB;
+                /* 清除 VIB 位：仅在泵已恢复（alarm 未活跃）或有其他传感器仍报警
+                   （泵未重启→振动"恢复"是真实的停泵效应，可以安全清除） */
+                if (!g_sensor.alarm_active
+                    || g_sensor.temp_alarm || g_sensor.cur_alarm)
+                    g_sensor.alarm_reason &= ~ALARM_REASON_VIB;
             }
             rt_mutex_release(&g_sensor_mutex);
 
-            if (was_normal) {
+            if (should_trigger) {
+                should_trigger = 0;
                 rt_kprintf("[ALARM] Vibration: sq_sum=%d > threshold=%d\n",
                            sq, VIB_ALARM_THRESHOLD);
-                trigger_alarm();
+                rt_kprintf("[ALARM] >>> ALARM ON <<<\n");
+                alarm_start();
             }
 
             if (vib_recovered) {
@@ -363,11 +394,16 @@ static void vib_monitor_thread_entry(void *parameter)
                       accel.x, accel.y, accel.z, sq, over_threshold);
             }
 
-            /* 每 500ms 做一次 SPI 通信 + LCD 更新 */
+            /* 每 500ms 做一次 SPI 通信 + LCD 更新。
+               同时周期性检查是否可解警（处理边沿调用提前触发但未满足
+               持续时间的情况：边沿后不再有新的边沿，需要轮询重试）。 */
             if (++spi_tick >= VIB_SPI_LCD_INTERVAL) {
                 spi_tick = 0;
                 spi_communicate();
                 lcd_display_update();
+                if (!over_threshold) {
+                    try_clear_alarm();
+                }
             }
         }
         else
@@ -442,37 +478,47 @@ static void ina219_monitor_thread_entry(void *parameter)
 
             int alarm_active, cur_alarm, vib, temp;
             int restart_delay, grace, user_stop;
+            rt_tick_t post_clear_tick;
 
             rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
-            alarm_active  = g_sensor.alarm_active;
-            cur_alarm     = g_sensor.cur_alarm;
-            vib           = g_sensor.vib_alarm;
-            temp          = g_sensor.temp_alarm;
-            restart_delay = g_sensor.restart_delay;
-            grace         = g_sensor.grace;
-            user_stop     = g_sensor.user_stop_request;
+            alarm_active    = g_sensor.alarm_active;
+            cur_alarm       = g_sensor.cur_alarm;
+            vib             = g_sensor.vib_alarm;
+            temp            = g_sensor.temp_alarm;
+            restart_delay   = g_sensor.restart_delay;
+            grace           = g_sensor.grace;
+            user_stop       = g_sensor.user_stop_request;
+            post_clear_tick = g_sensor.post_clear_tick;
             rt_mutex_release(&g_sensor_mutex);
+
+            /* 解警后保护期：水泵刚重启，电流需时间爬升到正常水平。
+               利用 tick 级精度，POST_CLEAR_GRACE_TICKS（0.2s）内跳过空转检测 */
+            int in_post_clear_grace =
+                (rt_tick_get() - post_clear_tick < POST_CLEAR_GRACE_TICKS);
 
             if (!alarm_active)
             {
                 /* ═══ 状态 A：正常运行 — 边沿检测空转 ═══ */
-                /* 仅当无振/温报警、无冷却、无用户停止时才允许检测空转 */
-                int can_trigger = !vib && !temp && (grace == 0) && !user_stop;
+                /* 仅当无振/温报警、无冷却、无用户停止、不在解警后保护期时才允许检测空转 */
+                int can_trigger = !vib && !temp && (grace == 0) && !user_stop
+                                  && !in_post_clear_grace;
 
                 if (!cur_alarm && current_low && can_trigger) {
-                    /* 二次确认：持锁后重新检查 alarm_active。
-                     * 防止 vib/temp 线程在"读标志→写标志"窗口期内触发报警
-                     * 导致 alarm_reason 被错误混入 CUR 位。 */
+                    /* 原子操作：在同一个锁内设置 alarm_reason、alarm_active、
+                       alarm_trigger_tick，消除与 vib/temp 线程的竞态窗口 */
                     rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
                     if (!g_sensor.alarm_active) {
-                        g_sensor.cur_alarm     = 1;
-                        g_sensor.alarm_reason |= ALARM_REASON_CUR;
-                        g_sensor.restart_delay = RESTART_DELAY_CYCLES;
+                        g_sensor.cur_alarm          = 1;
+                        g_sensor.alarm_reason      |= ALARM_REASON_CUR;
+                        g_sensor.alarm_active       = 1;
+                        g_sensor.alarm_trigger_tick = rt_tick_get();
+                        g_sensor.restart_delay      = RESTART_DELAY_CYCLES;
                         rt_mutex_release(&g_sensor_mutex);
 
                         rt_kprintf("[ALARM] Current: %d mA <= threshold=%d mA (dry-run detected)\n",
                                    cur_ma, CUR_ALARM_THRESHOLD);
-                        trigger_alarm();
+                        rt_kprintf("[ALARM] >>> ALARM ON <<<\n");
+                        alarm_start();
                     } else {
                         /* 其他传感器已抢先触发报警，放弃本次空转判定 */
                         rt_mutex_release(&g_sensor_mutex);
