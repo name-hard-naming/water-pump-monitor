@@ -25,9 +25,9 @@ _lcd_dev lcddev;
 #define GPIOB_IDR       (*(volatile uint32_t *)(0x40020410))
 
 #ifndef SOFT_SPI_SCK_PIN
-#define SOFT_SPI_SCK_PIN    GET_PIN(B, 3)
-#define SOFT_SPI_MOSI_PIN   GET_PIN(B, 5)
-#define SOFT_SPI_MISO_PIN   GET_PIN(B, 4)
+#define SOFT_SPI_SCK_PIN    GET_PIN(C, 10)
+#define SOFT_SPI_MOSI_PIN   GET_PIN(C, 12)
+#define SOFT_SPI_MISO_PIN   GET_PIN(C, 11)
 #endif
 
 #define SOFT_SPI_SCK_H()    GPIOB_BSRR = (1 << 3)
