@@ -17,7 +17,15 @@
 !/cubemx/
 !/packages/
 !/drivers/
+!/libraries/
+!/linkscripts/
+!/rt-thread/
 !/rtconfig.h
+!/Kconfig
+!/SConscript
+!/SConstruct
+!/rtconfig.py
+!/rtconfig_preinc.h
 
 # 编译产物
 *.o

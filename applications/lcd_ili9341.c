@@ -21,8 +21,8 @@
 _lcd_dev lcddev;
 
 // ==================== 寄存器直接操作宏 ====================
-#define GPIOB_BSRR      (*(volatile uint32_t *)(0x40020418))
-#define GPIOB_IDR       (*(volatile uint32_t *)(0x40020410))
+#define GPIOC_BSRR      (*(volatile uint32_t *)(0x40020818))
+#define GPIOC_IDR       (*(volatile uint32_t *)(0x40020810))
 
 #ifndef SOFT_SPI_SCK_PIN
 #define SOFT_SPI_SCK_PIN    GET_PIN(C, 10)
@@ -30,11 +30,11 @@ _lcd_dev lcddev;
 #define SOFT_SPI_MISO_PIN   GET_PIN(C, 11)
 #endif
 
-#define SOFT_SPI_SCK_H()    GPIOB_BSRR = (1 << 3)
-#define SOFT_SPI_SCK_L()    GPIOB_BSRR = (1 << (3 + 16))
-#define SOFT_SPI_MOSI_H()   GPIOB_BSRR = (1 << 5)
-#define SOFT_SPI_MOSI_L()   GPIOB_BSRR = (1 << (5 + 16))
-#define SOFT_SPI_MISO_VAL() ((GPIOB_IDR & (1 << 4)) ? 1 : 0)
+#define SOFT_SPI_SCK_H()    GPIOC_BSRR = (1 << 10)
+#define SOFT_SPI_SCK_L()    GPIOC_BSRR = (1 << (10 + 16))
+#define SOFT_SPI_MOSI_H()   GPIOC_BSRR = (1 << 12)
+#define SOFT_SPI_MOSI_L()   GPIOC_BSRR = (1 << (12 + 16))
+#define SOFT_SPI_MISO_VAL() ((GPIOC_IDR & (1 << 11)) ? 1 : 0)
 
 // ==================== 精准延时控制 ====================
 
@@ -60,7 +60,7 @@ static void soft_spi_init_gpio(void)
     rt_pin_mode(SOFT_SPI_MISO_PIN, PIN_MODE_INPUT);
 
     // 引脚时钟调成中高速度，波形更平滑
-    *(volatile uint32_t *)(0x4002040C) |= (2 << 6) | (2 << 10);
+    *(volatile uint32_t *)(0x4002080C) |= (2 << 20) | (2 << 24);
 
     SOFT_SPI_SCK_H();   // 空闲高电平
     SOFT_SPI_MOSI_H();
