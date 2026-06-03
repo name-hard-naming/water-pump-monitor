@@ -90,25 +90,42 @@ static uint8_t soft_spi_transfer_safe(uint8_t tx)
     return rx;
 }
 
-/* ── 大块数据连续发送（关中断，零 NOP，最快通路） ── */
+/* ── 汇编级极速字节发送（IT 条件块消除 MOSI 分支，1 NOP/bit） ── */
+__attribute__((always_inline))
+static inline void spi_send_byte_asm(uint8_t tx)
+{
+    volatile uint32_t * const bsrr = &GPIOC_BSRR;
+    __asm__ volatile (
+        "uxtb   %[tx], %[tx]         \n\t"
+        "lsls   %[tx], %[tx], #24    \n\t"  /* 字节移到 bit31..24，MSB 对齐到 C 移出位 */
+        "mov    r4, #8               \n\t"  /* 位计数器 */
+        "1:                          \n\t"
+        "lsls   %[tx], %[tx], #1     \n\t"  /* bit31 → carry（即原字节的 MSB） */
+        "ite    cs                   \n\t"  /* if-then-else, 零分支预测 */
+        "strcs  %[mh], [%[bs]]       \n\t"  /* MOSI = 1 */
+        "strcc  %[ml], [%[bs]]       \n\t"  /* MOSI = 0 */
+        "nop                         \n\t"  /* MOSI 保持 ≈18ns */
+        "str    %[sl], [%[bs]]       \n\t"  /* SCK ↓ */
+        "nop                         \n\t"  /* 拉伸 SCK 低电平 */
+        "str    %[sh], [%[bs]]       \n\t"  /* SCK ↑, ILI9341 采样 */
+        "subs   r4, r4, #1           \n\t"  /* 计数器--, 置标志 */
+        "bne    1b                   \n\t"  /* 8 次循环 */
+        : [tx] "+l" (tx)
+        : [bs] "l" (bsrr),
+          [mh] "l" (1U << 12), [ml] "l" (1U << (12 + 16)),
+          [sh] "l" (1U << 10),  [sl] "l" (1U << (10 + 16))
+        : "r4", "memory"
+    );
+}
+
+/* ── 大块数据连续发送（关中断，汇编级极速通路） ── */
 static void soft_spi_send_fast(const uint8_t *data, uint32_t len)
 {
     rt_base_t level = rt_hw_interrupt_disable();
 
     for (uint32_t i = 0; i < len; i++)
     {
-        uint8_t tx = data[i];
-        for (int b = 0; b < 8; b++)
-        {
-            if (tx & 0x80) SOFT_SPI_MOSI_H();
-            else           SOFT_SPI_MOSI_L();
-            tx <<= 1;
-            __asm__("nop");          /* MOSI 保持 */
-
-            SOFT_SPI_SCK_L();
-            /* 无 NOP：SCK 低电平由 BSRR+分支+BSRR 提供 ≈24ns+prop delay */
-            SOFT_SPI_SCK_H();
-        }
+        spi_send_byte_asm(data[i]);
     }
 
     rt_hw_interrupt_enable(level);
@@ -227,24 +244,6 @@ void LCD_SetWindows(uint16_t xStar, uint16_t yStar, uint16_t xEnd, uint16_t yEnd
     LCD_WriteRAM_Prepare();
 }
 
-//void LCD_Clear(uint16_t Color)
-//{
-//    uint32_t i, m;
-//    uint8_t buf[80];
-//    for (i = 0; i < 40; i++)
-//    {
-//        buf[2*i]   = Color >> 8;
-//        buf[2*i+1] = Color & 0xFF;
-//    }
-//    LCD_SetWindows(0, 0, lcddev.width-1, lcddev.height-1);
-//    for (i = 0; i < lcddev.height; i++)
-//    {
-//        for (m = 0; m < lcddev.width; m += 40)
-//        {
-//            LCD_WR_BUFFER(buf, 80);
-//        }
-//    }
-//}
 void LCD_Clear(uint16_t Color)
 {
     uint32_t total_pixels = (uint32_t)lcddev.width * lcddev.height;
@@ -283,11 +282,31 @@ void LCD_Clear(uint16_t Color)
 
 void LCD_Fill(uint16_t xsta, uint16_t ysta, uint16_t xend, uint16_t yend, uint16_t color)
 {
-    uint16_t i, j;
-    LCD_SetWindows(xsta, ysta, xend-1, yend-1);
-    for (i = ysta; i < yend; i++)
-        for (j = xsta; j < xend; j++)
-            LCD_WR_DATA_16(color);
+    uint32_t pixels = (uint32_t)(xend - xsta) * (yend - ysta);
+    LCD_SetWindows(xsta, ysta, xend - 1, yend - 1);
+
+    /* 预建填充缓冲区，复用 LCD_Clear 的批量发送策略 */
+    #define FILL_CHUNK 120
+    uint8_t buf[FILL_CHUNK * 2];
+    uint8_t hi = color >> 8;
+    uint8_t lo = color & 0xFF;
+    for (uint16_t i = 0; i < FILL_CHUNK; i++) {
+        buf[2 * i]     = hi;
+        buf[2 * i + 1] = lo;
+    }
+
+    LCD_CS_CLR;
+    LCD_DC_SET;
+
+    rt_base_t level = rt_hw_interrupt_disable();
+    while (pixels > 0) {
+        uint16_t n = (pixels >= FILL_CHUNK) ? FILL_CHUNK : (uint16_t)pixels;
+        soft_spi_send_fast(buf, (uint32_t)n * 2);
+        pixels -= n;
+    }
+    rt_hw_interrupt_enable(level);
+
+    LCD_CS_SET;
 }
 
 void lcd_fill_array_spi(uint16_t Xstart, uint16_t Ystart, uint16_t Xend, uint16_t Yend, void *Image)
