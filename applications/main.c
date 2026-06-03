@@ -336,6 +336,12 @@ static void vib_monitor_thread_entry(void *parameter)
         if (mpu6050_read_data(&accel) == 0)
         {
             fail_count = 0;
+
+            /* 读取成功 → 清除 MPU6050 故障标志 */
+            rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+            g_sensor.sensor_fault &= ~SENSOR_FAULT_MPU6050;
+            rt_mutex_release(&g_sensor_mutex);
+
             int32_t sq = (int32_t)accel.x * accel.x
                        + (int32_t)accel.y * accel.y
                        + (int32_t)accel.z * accel.z;
@@ -408,15 +414,20 @@ static void vib_monitor_thread_entry(void *parameter)
         }
         else
         {
-            /* 连续失败 50 次（1 秒）视为传感器故障 */
-            if (++fail_count == 50)
-            {
-                LOG_E("MPU6050 read failed %d consecutive times!", fail_count);
-                rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
-                g_sensor.vib_alarm = 0;
-                g_sensor.sensor_fault |= SENSOR_FAULT_MPU6050;
-                rt_mutex_release(&g_sensor_mutex);
-            }
+            /* 读失败立即重新初始化一次（不重试等待，不阻塞其他线程） */
+            fail_count++;
+            LOG_E("MPU6050 read failed (cnt=%d) — reinitializing", fail_count);
+            mpu6050_reinit();
+
+            /* 设置故障标志（不清除 vib_alarm，保留上一次有效判断），
+               清零加速度数据防止 LCD/网页显示脏数据 */
+            rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+            g_sensor.sensor_fault |= SENSOR_FAULT_MPU6050;
+            g_sensor.accel.x      = 0;
+            g_sensor.accel.y      = 0;
+            g_sensor.accel.z      = 0;
+            g_sensor.vib_sq_sum   = 0;
+            rt_mutex_release(&g_sensor_mutex);
         }
 
         rt_thread_mdelay(VIB_SAMPLE_PERIOD_MS);
@@ -443,12 +454,33 @@ static void ina219_monitor_thread_entry(void *parameter)
     {
         feed_dog();
 
-        /* ── 1. 读取 INA219 并存入共享结构体 ── */
+        /* ── 1. 读取 INA219 ── */
         float voltage = ina219_get_bus_voltage(&g_ina219_dev);
         float current = ina219_get_current(&g_ina219_dev);
         float power   = ina219_get_power(&g_ina219_dev);
 
+        /* 检测 I2C 通信是否全部失败（全部返回 -1.0f 表示 I2C 传输错误） */
+        int i2c_all_fail = (voltage < -0.5f || current < -0.5f || power < -0.5f);
+
+        if (i2c_all_fail) {
+            /* ── I2C 故障：立即重新初始化，不更新脏数据，跳过状态机 ── */
+            LOG_E("INA219 I2C failure — reinitializing");
+            ina219_init(&g_ina219_dev, INA219_I2C_BUS_NAME, INA219_ADDR);
+
+            rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+            g_sensor.sensor_fault |= SENSOR_FAULT_INA219;
+            rt_mutex_release(&g_sensor_mutex);
+
+            /* 故障时仍做 SPI+LCD 更新（让网页/LCD 显示 INA219 异常） */
+            spi_communicate();
+            lcd_display_update();
+            rt_thread_mdelay(INA_SAMPLE_PERIOD_MS);
+            continue;
+        }
+
+        /* ── 读取成功 → 清除 INA219 故障标志，正常更新数据 ── */
         rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+        g_sensor.sensor_fault &= ~SENSOR_FAULT_INA219;
         g_sensor.bus_voltage = voltage;
         g_sensor.current     = current;
         g_sensor.power       = power;
@@ -622,7 +654,6 @@ static void temp_monitor_thread_entry(void *parameter)
 {
     int32_t last_valid_temp = 250;  /* 初始默认 25.0°C */
     int32_t temp;
-    int bad_count = 0;              /* 一级过滤：物理量程外坏读数计数 */
     int suspicious_count = 0;       /* 二级过滤：变化率异常连续计数 */
 
     /* 三级消抖：防止毛刺触发/过早解除报警 */
@@ -635,21 +666,28 @@ static void temp_monitor_thread_entry(void *parameter)
         temp = ds18b20_read_temperature();
         feed_dog();
 
-        /* ── 一级过滤：超出 DS18B20 物理量程 → 丢弃 ── */
+        /* ── 一级过滤：超出 DS18B20 物理量程 → 读取失败 ── */
         if (temp < -550 || temp > 1250) {
-            bad_count++;
-            if (bad_count == 1 || bad_count % 10 == 0) {
-                LOG_W("DS18B20 bad reading ignored: %d.%d C (count=%d)",
-                      temp / 10, (temp < 0 ? -temp : temp) % 10, bad_count);
-            }
-            temp = last_valid_temp;  /* 保持上一次有效值 */
+            LOG_W("DS18B20 bad reading: %d.%d C — reinitializing",
+                  temp / 10, (temp < 0 ? -temp : temp) % 10);
+
+            /* 每次失败立即重新初始化（OneWire 自带总线复位） */
+            ds18b20_reinit();
+
+            /* 设置故障标志（不清除 temp_alarm，保留上一次有效判断），
+               清零温度数据防止 LCD/网页显示脏数据 */
+            rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+            g_sensor.sensor_fault |= SENSOR_FAULT_DS18B20;
+            g_sensor.temp_raw = 0;
+            rt_mutex_release(&g_sensor_mutex);
+
+            temp = last_valid_temp;  /* 保持上一次有效值用于后续判断 */
         }
-        /* ── 二级过滤：变化率异常（如 0°C 毛刺） → 丢弃 ── */
+        /* ── 读成功 → 清除故障标志，二级过滤 ── */
         else {
-            if (bad_count > 0) {
-                LOG_I("DS18B20 recovered after %d bad readings", bad_count);
-                bad_count = 0;
-            }
+            rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+            g_sensor.sensor_fault &= ~SENSOR_FAULT_DS18B20;
+            rt_mutex_release(&g_sensor_mutex);
 
             int32_t delta = temp - last_valid_temp;
             if (delta < 0) delta = -delta;
@@ -727,12 +765,6 @@ static void temp_monitor_thread_entry(void *parameter)
                 }
             }
 
-            /* DS18B20 故障追踪 */
-            if (bad_count >= 20) {
-                g_sensor.sensor_fault |= SENSOR_FAULT_DS18B20;
-            } else if (bad_count == 0) {
-                g_sensor.sensor_fault &= ~SENSOR_FAULT_DS18B20;
-            }
             rt_mutex_release(&g_sensor_mutex);
 
             if (was_normal) {

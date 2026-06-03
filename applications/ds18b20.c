@@ -24,6 +24,16 @@ int32_t ds18b20_read_temperature(void)
     return ds18b20_get_temperature(DS18B20_PIN);
 }
 
+/*
+ * DS18B20 重新初始化。
+ * OneWire 协议每次读取时自带总线复位序列，无需额外硬件操作。
+ * 此函数作为上层故障恢复的统一入口，保持与 MPU6050/INA219 一致的调用模式。
+ */
+void ds18b20_reinit(void)
+{
+    /* OneWire 自恢复：下次 ds18b20_get_temperature() 内部会执行总线复位 */
+}
+
 /* ========== RT-Thread 传感器框架注册（保留，供其他模块通过传感器API访问） ========== */
 static int rt_hw_ds18b20_port(void)
 {

@@ -24,4 +24,10 @@
  */
 int32_t ds18b20_read_temperature(void);
 
+/*
+ * DS18B20 重新初始化。
+ * OneWire 每次读取自带总线复位，此函数作为故障恢复入口。
+ */
+void ds18b20_reinit(void);
+
 #endif /* APPLICATIONS_DS18B20_H_ */

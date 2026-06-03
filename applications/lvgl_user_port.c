@@ -98,22 +98,38 @@ static void display_refresh(void)
     data_labels_set_hidden(0);
 
     char buf[32];
-    /* 振动数值 */
-    rt_snprintf(buf, sizeof(buf), ": %d", (int)d.vib_sq_sum);
+    /* 振动数值（故障时显示"异常"） */
+    if (d.sensor_fault & SENSOR_FAULT_MPU6050) {
+        rt_snprintf(buf, sizeof(buf), ": 异常");
+        lv_obj_set_style_text_color(vib_val, lv_color_hex(0xFFA500), 0);  /* 橙色 */
+    } else {
+        rt_snprintf(buf, sizeof(buf), ": %d", (int)d.vib_sq_sum);
+        lv_obj_set_style_text_color(vib_val, lv_color_hex(0xFFFFFF), 0);  /* 白色 */
+    }
     lv_label_set_text(vib_val, buf);
 
-    /* 电流数值 */
-    rt_snprintf(buf, sizeof(buf), ": %d.%03d A", d.cur_ma / 1000, d.cur_ma % 1000);
+    /* 电流数值（故障时显示"异常"） */
+    if (d.sensor_fault & SENSOR_FAULT_INA219) {
+        rt_snprintf(buf, sizeof(buf), ": 异常");
+        lv_obj_set_style_text_color(cur_val, lv_color_hex(0xFFA500), 0);  /* 橙色 */
+    } else {
+        rt_snprintf(buf, sizeof(buf), ": %d.%03d A", d.cur_ma / 1000, d.cur_ma % 1000);
+        lv_obj_set_style_text_color(cur_val, lv_color_hex(0xFFFFFF), 0);  /* 白色 */
+    }
     lv_label_set_text(cur_val, buf);
 
-    /* 温度数值 */
-    {
+    /* 温度数值（故障时显示"异常"） */
+    if (d.sensor_fault & SENSOR_FAULT_DS18B20) {
+        rt_snprintf(buf, sizeof(buf), ": 异常");
+        lv_obj_set_style_text_color(tmp_val, lv_color_hex(0xFFA500), 0);  /* 橙色 */
+    } else {
         int sign = (d.temp_raw < 0) ? -1 : 1;
         int32_t abs_t = d.temp_raw * sign;
         rt_snprintf(buf, sizeof(buf), ": %s%d.%d C",
                     sign < 0 ? "-" : "", (int)(abs_t / 10), (int)(abs_t % 10));
-        lv_label_set_text(tmp_val, buf);
+        lv_obj_set_style_text_color(tmp_val, lv_color_hex(0xFFFFFF), 0);  /* 白色 */
     }
+    lv_label_set_text(tmp_val, buf);
 
     if (d.alarm_active) {
         /* ========== 报警模式：红底白字，数据 + 原因同时显示 ========== */

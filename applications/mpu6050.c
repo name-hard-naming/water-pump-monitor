@@ -1,7 +1,7 @@
 /*
  * MPU6050 加速度传感器模块
- *  - 带重试机制的初始化（等待 I2C 总线就绪 + 循环重试）
- *  - 重试期间不喂狗：若硬件异常导致长时间无法初始化，由 IWDG 复位系统
+ *  - 单次初始化（无重试循环），失败后由上层线程在每次读失败时主动调用 reinit
+ *  - mpu6050_read_data 校验 mpu6xxx_get_accel 的返回值，失败返回 -1
  */
 #include "mpu6050.h"
 
@@ -18,24 +18,31 @@ int mpu6050_init(void)
         return 0;
     }
 
-    /* 1. 等待 I2C 总线设备注册就绪 */
-    while (rt_device_find(MPU6XXX_DEVICE_NAME) == RT_NULL) {
-        LOG_E("Finding %s failed, retry...", MPU6XXX_DEVICE_NAME);
-        rt_thread_mdelay(500);
+    /* I2C 总线设备不存在则直接失败，不等待（上层线程会在下次读失败时重试） */
+    if (rt_device_find(MPU6XXX_DEVICE_NAME) == RT_NULL) {
+        LOG_E("I2C bus '%s' not found", MPU6XXX_DEVICE_NAME);
+        return -1;
     }
     LOG_I("I2C bus '%s' found", MPU6XXX_DEVICE_NAME);
 
-    /* 2. 循环尝试初始化 MPU6050，直到成功（不喂狗，由看门狗防止死循环） */
-    while (mpu_dev == RT_NULL) {
-        mpu_dev = mpu6xxx_init(MPU6XXX_DEVICE_NAME, RT_NULL);
-        if (mpu_dev == RT_NULL) {
-            LOG_E("MPU6050 init failed, retry in 1s...");
-            rt_thread_mdelay(1000);
-        }
+    /* 单次尝试初始化，失败则返回错误 */
+    mpu_dev = mpu6xxx_init(MPU6XXX_DEVICE_NAME, RT_NULL);
+    if (mpu_dev == RT_NULL) {
+        LOG_E("MPU6050 init failed");
+        return -1;
     }
 
     LOG_I("MPU6050 init succeed");
     return 0;
+}
+
+/* 强制重新初始化：丢弃旧设备句柄，下次 read 时自动调用 init */
+void mpu6050_reinit(void)
+{
+    if (mpu_dev != RT_NULL) {
+        mpu6xxx_deinit(mpu_dev);
+        mpu_dev = RT_NULL;
+    }
 }
 
 int mpu6050_read_data(struct mpu6xxx_3axes *accel)
@@ -43,6 +50,8 @@ int mpu6050_read_data(struct mpu6xxx_3axes *accel)
     if (mpu_dev == RT_NULL) {
         if (mpu6050_init() != 0) return -1;
     }
-    mpu6xxx_get_accel(mpu_dev, accel);
+    if (mpu6xxx_get_accel(mpu_dev, accel) != RT_EOK) {
+        return -1;
+    }
     return 0;
 }
