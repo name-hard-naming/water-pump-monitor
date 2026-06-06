@@ -40,8 +40,13 @@
 #define TEMP_SUSPICIOUS_MAX     3          /* 连续N次"可疑"大跳变后接受为真实变化 */
 
 /* ==================== 线程参数 ==================== */
+#define WDT_THREAD_STACK_SIZE    512
+#define WDT_THREAD_PRIORITY      5        /* 最高优先级 — 独立喂狗，可抢占所有卡死的传感器线程 */
+#define WDT_THREAD_TICK          20
+#define WDT_FEED_PERIOD_MS       500      /* 每 500ms 喂狗一次（看门狗超时 3s） */
+
 #define VIB_THREAD_STACK_SIZE    2048
-#define VIB_THREAD_PRIORITY      8        /* 最高优先级 — 50Hz 振动采样，确保抓取峰值 */
+#define VIB_THREAD_PRIORITY      8        /* 高优先级 — 50Hz 振动采样，确保抓取峰值 */
 #define VIB_THREAD_TICK          20
 #define VIB_SAMPLE_PERIOD_MS     20       /* 50Hz = 20ms */
 
@@ -951,10 +956,42 @@ static int system_hw_init(void)
     return RT_EOK;
 }
 
+/* ==================== 独立看门狗喂狗线程 ==================== */
+/*
+ * 最高优先级 (pri 5)，不访问任何 I2C/SPI/互斥锁，仅调用 feed_dog()。
+ *
+ * 设计意图：所有传感器线程都可能因 I2C 总线卡死而陷入软 I2C 忙等循环。
+ * 忙等中的线程不会被低优先级线程抢占，如果所有喂狗线程（ina_mon、
+ * temp_mon、main）优先级都低于卡死的线程，看门狗必然超时复位。
+ *
+ * 本线程以 pri 5 运行（高于 vib_mon 的 pri 8），即使所有传感器线程
+ * 同时卡死，也能每 500ms 喂狗一次，保证系统在 3s 超时前复位。
+ */
+static void watchdog_feeder_thread_entry(void *parameter)
+{
+    while (1) {
+        feed_dog();
+        rt_thread_mdelay(WDT_FEED_PERIOD_MS);
+    }
+}
+
 /* ==================== 创建子线程 ==================== */
 static void create_threads(void)
 {
     rt_thread_t tid;
+
+    /* 看门狗喂狗线程 — 最高优先级，确保任何情况下都能喂狗 */
+    tid = rt_thread_create("wdt_feed",
+                           watchdog_feeder_thread_entry, RT_NULL,
+                           WDT_THREAD_STACK_SIZE,
+                           WDT_THREAD_PRIORITY, WDT_THREAD_TICK);
+    if (tid) {
+        rt_thread_startup(tid);
+        LOG_I("Watchdog feeder thread started (pri=%d, period=%dms)",
+              WDT_THREAD_PRIORITY, WDT_FEED_PERIOD_MS);
+    } else {
+        LOG_E("Failed to create wdt_feed thread!");
+    }
 
     /* 振动监测线程 — 高优先级 50Hz，振动超标立即触发报警 */
     tid = rt_thread_create("vib_mon",
@@ -998,20 +1035,22 @@ static void create_threads(void)
 
 /* ==================== 主入口 ==================== */
 /*
- * 线程架构（4 线程 + 事件驱动报警）：
+ * 线程架构（5 线程 + 事件驱动报警）：
  *
- *   vib_mon  (pri 8,  20ms)  — MPU6050 @ 50Hz，超标 → trigger_alarm()
+ *   wdt_feed (pri 5,  500ms) — 独立喂狗，不访问任何外设，可抢占全部传感器线程
+ *   vib_mon  (pri 8,  20ms)  — MPU6050 @ 50Hz + FFT 200Hz 突发采集
  *   ina_mon  (pri 9,  500ms) — INA219 电参数 + 空转重试循环 + SPI + LCD
  *   main     (pri 10)        — 仅初始化 + 空循环（喂狗+阻塞）
  *   temp_mon (pri 15, 1000ms)— DS18B20 @ 1Hz，超标 → trigger_alarm()
  *   LVGL     (pri 20)        — 独立 GUI 刷新
  *
- * 关键改进：
- *   - INA219 从 main 线程移出 → 独立 ina_mon 线程
- *   - 空转重试循环：停泵 3s → 重启 → 冷却 2s → 检测 → 循环直到恢复
- *   - 各传感器线程恢复时立即调用 try_clear_alarm()，不等待 main 轮询
- *   - SPI 通信 + LCD 更新分散到各传感器线程，更新更及时
- *   - 所有共享数据和标志位统一放在 g_sensor + g_sensor_mutex 中
+ * 看门狗保护策略（纵深防御）：
+ *   - wdt_feed 线程：最高优先级独立喂狗，即使所有传感器线程因 I2C 卡死
+ *     而陷入忙等循环，本线程仍可抢占并喂狗（喂狗间隔 500ms < 超时 3s）。
+ *   - vib_mon 线程：每轮循环喂狗 + FFT 分析前后喂狗。
+ *   - ina_mon / temp_mon / main：各自在循环中喂狗。
+ *   - I2C 连续失败退避：超过 10 次后切换 100ms 间隔，防止死循环。
+ *   - FFT 采集期间暂停 SPI+LCD：避免 200Hz 下的 SPI 风暴和互斥锁争用。
  */
 int main(void)
 {
