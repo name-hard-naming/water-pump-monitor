@@ -328,9 +328,14 @@ static void lcd_display_update(void)
 /* ==================== 振动监测线程（含 FFT 频谱分析） ==================== */
 /*
  * 双模式运行：
- *   正常模式   — 50Hz 采样，阈值比较 + 实时报警
+ *   正常模式   — 50Hz 采样，阈值比较 + 实时报警，每 200ms SPI+LCD
  *   FFT 采集模式 — 每 ~10s 触发一次，200Hz 采样 256 点 (1.28s)，
  *                 执行 FFT → 频谱分析 → 故障诊断 → 更新 fault_type
+ *
+ * 看门狗保护：
+ *   - 每次循环开始喂狗，FFT 分析前后额外喂狗
+ *   - FFT 采集期间暂停 SPI+LCD，避免 200Hz 下的 SPI 风暴和互斥锁争用
+ *   - I2C 连续失败时加退避延时，防止死循环饿死其他线程
  *
  * 故障类型通过 g_sensor.fault_type 共享给 LCD/SPI，
  * 振动报警时 LCD 显示具体故障类型（不平衡/不对中/汽蚀/轴承故障）。
@@ -350,14 +355,19 @@ static void vib_monitor_thread_entry(void *parameter)
     int fft_collecting = 0;   /* 0=正常模式, 1=FFT采集中 */
     int fft_idx = 0;          /* 当前采集索引 */
 
-    /* FFT 分析间隔：500 个正常周期 (500×20ms=10s) */
+    /* FFT 分析间隔：正常模式下 500 个周期 (500×20ms=10s) */
     #define FFT_INTERVAL_CYCLES  500
+    /* I2C 连续失败退避阈值：超过此次数后加长延时避免死循环 */
+    #define I2C_FAIL_BACKOFF     10
 
     /* 初始化 CMSIS-DSP FFT 引擎（仅首次） */
     fft_analysis_init();
 
     while (1)
     {
+        /* ═══ 每次循环开始必喂狗，确保看门狗不超时 ═══ */
+        feed_dog();
+
         if (mpu6050_read_data(&accel) == 0)
         {
             fail_count = 0;
@@ -422,13 +432,17 @@ static void vib_monitor_thread_entry(void *parameter)
                 fft_idx++;
 
                 if (fft_idx >= FFT_SIZE) {
-                    /* 采集完成 → 执行 FFT 分析 */
+                    /* 采集完成 → 喂狗后执行 FFT 分析 */
                     fft_collecting = 0;
                     fft_idx = 0;
+
+                    feed_dog();  /* FFT 计算前喂狗 */
 
                     float rpm = 0.0f;
                     pump_fault_type_t fault = fft_analyze(
                         fft_buf_x, fft_buf_y, fft_buf_z, FFT_SIZE, &rpm);
+
+                    feed_dog();  /* FFT 计算后喂狗 */
 
                     rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
                     g_sensor.fault_type = (uint8_t)fault;
@@ -444,6 +458,11 @@ static void vib_monitor_thread_entry(void *parameter)
                         LOG_I("[FFT] Fault detected but below alarm threshold — "
                               "pre-warning only");
                     }
+
+                    /* FFT 完成后立即做一次 SPI+LCD 更新，让外界看到最新诊断结果 */
+                    spi_communicate();
+                    lcd_display_update();
+                    spi_tick = 0;  /* 重置计数器 */
                 }
             }
 
@@ -455,13 +474,17 @@ static void vib_monitor_thread_entry(void *parameter)
                       fft_collecting ? " [FFT]" : "");
             }
 
-            /* 每 500ms 做一次 SPI 通信 + LCD 更新 */
-            if (++spi_tick >= VIB_SPI_LCD_INTERVAL) {
-                spi_tick = 0;
-                spi_communicate();
-                lcd_display_update();
-                if (!over_threshold) {
-                    try_clear_alarm();
+            /* 每 ~200ms 做一次 SPI 通信 + LCD 更新。
+             * 关键修复：FFT 采集期间跳过 SPI+LCD，避免 200Hz 采样率下每 50ms
+             * 就触发一次 SPI 传输导致互斥锁风暴和看门狗超时。 */
+            if (!fft_collecting) {
+                if (++spi_tick >= VIB_SPI_LCD_INTERVAL) {
+                    spi_tick = 0;
+                    spi_communicate();
+                    lcd_display_update();
+                    if (!over_threshold) {
+                        try_clear_alarm();
+                    }
                 }
             }
 
@@ -478,9 +501,17 @@ static void vib_monitor_thread_entry(void *parameter)
         }
         else
         {
-            /* 读失败立即重新初始化 */
+            /* 读失败计数 + 退避 */
             fail_count++;
-            LOG_E("MPU6050 read failed (cnt=%d) — reinitializing", fail_count);
+
+            /* 关键修复：连续失败超过阈值时加长延时，避免 I2C 反复
+             * 重试死循环占满 CPU 导致看门狗复位 */
+            if (fail_count <= I2C_FAIL_BACKOFF) {
+                LOG_E("MPU6050 read failed (cnt=%d) — reinitializing", fail_count);
+            } else if (fail_count == I2C_FAIL_BACKOFF + 1) {
+                LOG_E("MPU6050 read failed %d times — enabling backoff delay", fail_count);
+            }
+
             mpu6050_reinit();
 
             rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
@@ -491,16 +522,24 @@ static void vib_monitor_thread_entry(void *parameter)
             g_sensor.vib_sq_sum   = 0;
             rt_mutex_release(&g_sensor_mutex);
 
-            /* 传感器故障时中止 FFT 采集 */
+            /* 传感器故障时中止 FFT 采集并喂狗 */
             if (fft_collecting) {
                 fft_collecting = 0;
                 fft_idx = 0;
                 LOG_W("[FFT] Collection aborted due to sensor failure");
+                feed_dog();
             }
         }
 
-        /* ── 延时：FFT 采集时 5ms (200Hz)，正常模式 20ms (50Hz) ── */
-        rt_thread_mdelay(fft_collecting ? 5 : VIB_SAMPLE_PERIOD_MS);
+        /* ── 延时：FFT 采集时 5ms (200Hz)，正常模式 20ms (50Hz) ──
+         *      I2C 连续失败时使用更长延时避免死循环 ── */
+        if (fft_collecting) {
+            rt_thread_mdelay(5);
+        } else if (fail_count > I2C_FAIL_BACKOFF) {
+            rt_thread_mdelay(100);  /* 退避：100ms 间隔，降低 CPU 占用 */
+        } else {
+            rt_thread_mdelay(VIB_SAMPLE_PERIOD_MS);
+        }
     }
 }
 
