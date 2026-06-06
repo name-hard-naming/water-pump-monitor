@@ -301,6 +301,12 @@
         const SENSOR_FAULT_DS18B20 = 0x02;
         const SENSOR_FAULT_INA219  = 0x04;
 
+        /* FFT 振动故障类型 (与主控端 fft_analysis.h pump_fault_type_t 保持一致) */
+        const FAULT_NAMES = {
+            0: '正常', 1: '转子不平衡', 2: '轴不对中',
+            3: '汽蚀', 4: '空转', 5: '轴承故障'
+        };
+
         let espOnline = false;
         let mainOnline = false;
         let lastEspMessageTime = 0;
@@ -577,10 +583,15 @@
                 series: [{ data: [...waveData.temp] }]
             });
 
-            /* ── 停机原因（解码 alarm_reason 位标志） ── */
+            /* ── 停机原因（解码 alarm_reason 位标志 + FFT 故障类型） ── */
             let alarmR = data.alarm_reason ?? 0;
+            let faultType = data.fault_type ?? 0;
             let reasons = [];
-            if (alarmR & ALARM_REASON_VIB)  reasons.push('振动异常');
+            if (alarmR & ALARM_REASON_VIB) {
+                /* 振动报警 → 显示 FFT 诊断的具体故障类型 */
+                let faultName = FAULT_NAMES[faultType] || '振动异常';
+                reasons.push('振动异常(' + faultName + ')');
+            }
             if (alarmR & ALARM_REASON_TEMP) reasons.push('温度过高');
             if (alarmR & ALARM_REASON_CUR)  reasons.push('空转保护');
             let reasonEl = document.getElementById('stopReasonBar');
@@ -592,6 +603,19 @@
                 reasonEl.style.color = '#ffa502';
             } else {
                 reasonEl.textContent = '';
+            }
+
+            /* ── 故障类型指示（正常运行时也显示诊断状态） ── */
+            let pumpStateEl = document.getElementById('pumpStateText');
+            if (faultType > 0 && faultType <= 5) {
+                let faultName = FAULT_NAMES[faultType];
+                if (alarmR & ALARM_REASON_VIB) {
+                    /* 振动报警中 + 有诊断结果 — 已在停机原因中显示，此处不重复 */
+                } else if (!status.includes('故障') && !status.includes('停止')) {
+                    /* 正常运行但 FFT 检测到异常 → 预警 */
+                    pumpStateEl.textContent = '当前状态：' + stateText + ' (FFT诊断: ' + faultName + ')';
+                    pumpStateEl.style.color = '#ffa502';  /* 橙色预警 */
+                }
             }
 
             const now = new Date().toLocaleTimeString();
