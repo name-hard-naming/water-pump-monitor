@@ -25,7 +25,7 @@
 #include "hal/spi_types.h"
 
 /* ==================== 配置宏定义 ==================== */
-#define WIFI_SSID           "HONOR X10"
+#define WIFI_SSID           "vivo S50t"
 #define WIFI_PASS           "210512200605"
 
 #define MQTT_BROKER_URL     "mqtt://broker.emqx.io:1883"
