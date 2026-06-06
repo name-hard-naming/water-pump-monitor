@@ -74,7 +74,7 @@ typedef struct __attribute__((packed)) {
     uint8_t  alarm_reason;  /* 位标志 */
     uint8_t  sensor_fault;  /* 位标志 */
     uint8_t  pump_state;    /* bit7=复位通知 */
-    uint8_t  reserved;
+    uint8_t  fault_type;    /* FFT诊断故障类型 (0=正常,1=不平衡,2=不对中,3=汽蚀,4=空转,5=轴承故障) */
     uint16_t tail;          /* 0x55AA */
 } pump_frame_t;  /* 26 字节 */
 
@@ -237,14 +237,21 @@ static void mqtt_report_task(void *pvParameters)
         }
 
         if (need_to_send) {
+            /* FFT fault type name lookup (must be before ESP_LOGI) */
+            const char *fault_names[] = {
+                "normal", "imbalance", "misalignment", "cavitation", "dry-run", "bearing"
+            };
+
             ESP_LOGI(TAG, "[SPI Log] X:%d Y:%d Z:%d SQ:%lu Temp:%d Cur:%dmA V:%umV P:%umW "
-                     "AlarmR:0x%02X SnsFault:0x%02X PumpState:%d",
+                     "AlarmR:0x%02X SnsFault:0x%02X PumpState:%d Fault:%s",
                      tx_snapshot.acc_x, tx_snapshot.acc_y, tx_snapshot.acc_z,
                      (unsigned long)tx_snapshot.sq_sum,
                      tx_snapshot.temp, tx_snapshot.current_ma,
                      tx_snapshot.voltage_mv, tx_snapshot.power_mw,
                      tx_snapshot.alarm_reason, tx_snapshot.sensor_fault,
-                     tx_snapshot.pump_state);
+                     tx_snapshot.pump_state,
+                     (tx_snapshot.fault_type <= 5)
+                        ? fault_names[tx_snapshot.fault_type] : "unknown");
 
             /* ── 设备运行状态判定 ── */
             const char *status_str;
@@ -275,17 +282,24 @@ static void mqtt_report_task(void *pvParameters)
                 snprintf(sensor_str, sizeof(sensor_str), "正常运行");
             }
 
+            /* Build fault_str for JSON */
+            const char *fault_str = (tx_snapshot.fault_type <= 5)
+                                    ? fault_names[tx_snapshot.fault_type]
+                                    : "unknown";
+
             /* ── 构建扩展 JSON ── */
             snprintf(json_pub_buf, sizeof(json_pub_buf),
                 "{\"acc_x\":%d,\"acc_y\":%d,\"acc_z\":%d,\"sq_sum\":%lu,"
                 "\"temp\":%d,\"cur_ma\":%d,\"voltage_mv\":%u,\"power_mw\":%u,"
                 "\"alarm_reason\":%u,\"sensor_fault\":%u,"
+                "\"fault_type\":%u,\"fault_name\":\"%s\","
                 "\"status\":\"%s\",\"sensor_status\":\"%s\",\"unit\":\"pump_01\"}",
                 tx_snapshot.acc_x, tx_snapshot.acc_y, tx_snapshot.acc_z,
                 (unsigned long)tx_snapshot.sq_sum,
                 tx_snapshot.temp, tx_snapshot.current_ma,
                 tx_snapshot.voltage_mv, tx_snapshot.power_mw,
                 tx_snapshot.alarm_reason, tx_snapshot.sensor_fault,
+                tx_snapshot.fault_type, fault_str,
                 status_str, sensor_str);
 
             if (mqtt_client != NULL) {
