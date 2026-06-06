@@ -13,7 +13,8 @@
 
 #include <rtthread.h>
 #include <rtdevice.h>
-//#include <arm_math.h>
+#include <board.h>
+#include <arm_math.h>
 /* 应用模块头文件 */
 #include "alarm.h"
 #include "mpu6050.h"
@@ -23,6 +24,7 @@
 #include "lcd_ili9341.h"
 #include "lvgl_user_port.h"
 #include "watchdog_app.h"
+#include "fft_analysis.h"
 
 #define DBG_TAG "main"
 #define DBG_LVL DBG_LOG
@@ -95,6 +97,9 @@ static struct
     /* ── 远程命令控制（SPI 通信后更新） ── */
     uint8_t  last_recv_cmd;       /* 上一次收到的有效命令 */
     int      user_stop_request;   /* 1=用户主动停止（禁止自动重启） */
+    /* ── FFT 频谱诊断结果（vib_mon 写入，LCD/SPI 只读） ── */
+    uint8_t  fault_type;          /* 故障类型 (pump_fault_type_t) */
+    float    fft_rpm;             /* FFT 估算转速 (RPM) */
 } g_sensor;
 
 /* INA219 设备句柄（仅 ina219_mon 线程访问，无需锁） */
@@ -202,6 +207,7 @@ static void spi_communicate(void)
     uint8_t  alarm_reason;
     uint8_t  sensor_fault;
     uint8_t  pump_state;
+    uint8_t  fault_type;
     int16_t  cur_ma_val;
     uint16_t volt_mv_val;
     uint16_t pow_mw_val;
@@ -215,6 +221,7 @@ static void spi_communicate(void)
     alarm_reason = g_sensor.alarm_reason;
     sensor_fault = g_sensor.sensor_fault;
     pump_state   = g_sensor.alarm_active ? 0 : 1;  /* 0=停止/报警, 1=正常运行 */
+    fault_type   = g_sensor.fault_type;
 
     /* INA219 数据也来自 g_sensor */
     {
@@ -236,7 +243,7 @@ static void spi_communicate(void)
     rt_mutex_take(&g_spi_mutex, RT_WAITING_FOREVER);
     spi_sender_send_full(accel.x, accel.y, accel.z, sq,
                          temp_val, cur_ma_val, volt_mv_val, pow_mw_val,
-                         alarm_reason, sensor_fault, pump_state,
+                         alarm_reason, sensor_fault, pump_state, fault_type,
                          &recv_cmd);
     rt_mutex_release(&g_spi_mutex);
 
@@ -302,6 +309,7 @@ static void lcd_display_update(void)
     disp.temp_raw     = g_sensor.temp_raw;
     disp.alarm_reason = g_sensor.alarm_reason;
     disp.sensor_fault = g_sensor.sensor_fault;
+    disp.fault_type   = g_sensor.fault_type;
 
     /* INA219 电参数也来自 g_sensor */
     {
@@ -317,19 +325,36 @@ static void lcd_display_update(void)
     pump_display_update(&disp);
 }
 
-/* ==================== 振动监测线程 ==================== */
+/* ==================== 振动监测线程（含 FFT 频谱分析） ==================== */
 /*
- * 50Hz 独立采样 MPU6050。
- * 检测到振动超阈值后立即调用 trigger_alarm() 启动硬件报警。
- * 振动恢复时调用 try_clear_alarm() 检查是否可解除。
- * 每 500ms 调用一次 SPI 通信 + LCD 更新。
+ * 双模式运行：
+ *   正常模式   — 50Hz 采样，阈值比较 + 实时报警
+ *   FFT 采集模式 — 每 ~10s 触发一次，200Hz 采样 256 点 (1.28s)，
+ *                 执行 FFT → 频谱分析 → 故障诊断 → 更新 fault_type
+ *
+ * 故障类型通过 g_sensor.fault_type 共享给 LCD/SPI，
+ * 振动报警时 LCD 显示具体故障类型（不平衡/不对中/汽蚀/轴承故障）。
  */
 static void vib_monitor_thread_entry(void *parameter)
 {
     struct mpu6xxx_3axes accel;
     int fail_count = 0;
     int log_tick  = 0;
-    int spi_tick  = 0;  /* SPI+LCD 周期计数器 */
+    int spi_tick  = 0;        /* SPI+LCD 周期计数器 */
+    int fft_tick  = 0;        /* FFT 分析周期计数器 */
+
+    /* ── FFT 数据采集缓冲区（静态分配，~3KB） ── */
+    static float32_t fft_buf_x[FFT_SIZE];
+    static float32_t fft_buf_y[FFT_SIZE];
+    static float32_t fft_buf_z[FFT_SIZE];
+    int fft_collecting = 0;   /* 0=正常模式, 1=FFT采集中 */
+    int fft_idx = 0;          /* 当前采集索引 */
+
+    /* FFT 分析间隔：500 个正常周期 (500×20ms=10s) */
+    #define FFT_INTERVAL_CYCLES  500
+
+    /* 初始化 CMSIS-DSP FFT 引擎（仅首次） */
+    fft_analysis_init();
 
     while (1)
     {
@@ -355,16 +380,13 @@ static void vib_monitor_thread_entry(void *parameter)
             g_sensor.accel      = accel;
             g_sensor.vib_sq_sum = sq;
 
-            was_alarm_before = g_sensor.vib_alarm;  /* 记录更新前的报警状态 */
-            was_normal = !g_sensor.vib_alarm && over_threshold;  /* 正常→报警边沿 */
+            was_alarm_before = g_sensor.vib_alarm;
+            was_normal = !g_sensor.vib_alarm && over_threshold;
             g_sensor.vib_alarm = over_threshold ? 1 : 0;
-            vib_recovered = was_alarm_before && !over_threshold;  /* 报警→正常边沿 */
+            vib_recovered = was_alarm_before && !over_threshold;
 
             if (was_normal) {
                 g_sensor.alarm_reason |= ALARM_REASON_VIB;
-                /* 原子设置 alarm_active + alarm_trigger_tick（与 alarm_reason
-                   同一锁内），消除与 ina_mon 的竞态：此前 reason 已设但 active
-                   未设，ina_mon 可能在窗口内误判空转 */
                 if (!g_sensor.alarm_active) {
                     g_sensor.alarm_active       = 1;
                     g_sensor.alarm_trigger_tick = rt_tick_get();
@@ -372,8 +394,6 @@ static void vib_monitor_thread_entry(void *parameter)
                 }
             }
             if (vib_recovered) {
-                /* 清除 VIB 位：仅在泵已恢复（alarm 未活跃）或有其他传感器仍报警
-                   （泵未重启→振动"恢复"是真实的停泵效应，可以安全清除） */
                 if (!g_sensor.alarm_active
                     || g_sensor.temp_alarm || g_sensor.cur_alarm)
                     g_sensor.alarm_reason &= ~ALARM_REASON_VIB;
@@ -393,16 +413,49 @@ static void vib_monitor_thread_entry(void *parameter)
                 try_clear_alarm();
             }
 
-            /* 降频日志：每 500ms 打印一次（50Hz × 25 = 0.5s） */
-            if (++log_tick >= 25) {
-                log_tick = 0;
-                LOG_D("VIB: x=%6d y=%6d z=%6d sq=%10d alarm=%d",
-                      accel.x, accel.y, accel.z, sq, over_threshold);
+            /* ── FFT 数据采集（200Hz 突发模式） ── */
+            if (fft_collecting) {
+                /* 正在采集中 → 存入缓冲区 */
+                fft_buf_x[fft_idx] = (float32_t)accel.x;
+                fft_buf_y[fft_idx] = (float32_t)accel.y;
+                fft_buf_z[fft_idx] = (float32_t)accel.z;
+                fft_idx++;
+
+                if (fft_idx >= FFT_SIZE) {
+                    /* 采集完成 → 执行 FFT 分析 */
+                    fft_collecting = 0;
+                    fft_idx = 0;
+
+                    float rpm = 0.0f;
+                    pump_fault_type_t fault = fft_analyze(
+                        fft_buf_x, fft_buf_y, fft_buf_z, FFT_SIZE, &rpm);
+
+                    rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+                    g_sensor.fault_type = (uint8_t)fault;
+                    g_sensor.fft_rpm    = rpm;
+                    rt_mutex_release(&g_sensor_mutex);
+
+                    rt_kprintf("[FFT] Analysis complete: %s (RPM≈%.0f)\n",
+                               fft_fault_name(fault), (double)rpm);
+
+                    /* 若诊断出故障且未触发振动报警，记录但不强制触发
+                       （故障诊断是预警性质，不影响现有阈值报警逻辑） */
+                    if (fault != PUMP_FAULT_NONE && !g_sensor.vib_alarm) {
+                        LOG_I("[FFT] Fault detected but below alarm threshold — "
+                              "pre-warning only");
+                    }
+                }
             }
 
-            /* 每 500ms 做一次 SPI 通信 + LCD 更新。
-               同时周期性检查是否可解警（处理边沿调用提前触发但未满足
-               持续时间的情况：边沿后不再有新的边沿，需要轮询重试）。 */
+            /* 降频日志：每 500ms 打印一次 */
+            if (++log_tick >= 25) {
+                log_tick = 0;
+                LOG_D("VIB: x=%6d y=%6d z=%6d sq=%10d alarm=%d%s",
+                      accel.x, accel.y, accel.z, sq, over_threshold,
+                      fft_collecting ? " [FFT]" : "");
+            }
+
+            /* 每 500ms 做一次 SPI 通信 + LCD 更新 */
             if (++spi_tick >= VIB_SPI_LCD_INTERVAL) {
                 spi_tick = 0;
                 spi_communicate();
@@ -411,16 +464,25 @@ static void vib_monitor_thread_entry(void *parameter)
                     try_clear_alarm();
                 }
             }
+
+            /* ── FFT 分析间隔检查（正常模式下计数） ── */
+            if (!fft_collecting) {
+                if (++fft_tick >= FFT_INTERVAL_CYCLES) {
+                    fft_tick = 0;
+                    fft_collecting = 1;
+                    fft_idx = 0;
+                    LOG_I("[FFT] Starting 200Hz burst collection (%d samples, %.2fs)...",
+                          FFT_SIZE, (double)FFT_COLLECT_MS / 1000.0);
+                }
+            }
         }
         else
         {
-            /* 读失败立即重新初始化一次（不重试等待，不阻塞其他线程） */
+            /* 读失败立即重新初始化 */
             fail_count++;
             LOG_E("MPU6050 read failed (cnt=%d) — reinitializing", fail_count);
             mpu6050_reinit();
 
-            /* 设置故障标志（不清除 vib_alarm，保留上一次有效判断），
-               清零加速度数据防止 LCD/网页显示脏数据 */
             rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
             g_sensor.sensor_fault |= SENSOR_FAULT_MPU6050;
             g_sensor.accel.x      = 0;
@@ -428,9 +490,17 @@ static void vib_monitor_thread_entry(void *parameter)
             g_sensor.accel.z      = 0;
             g_sensor.vib_sq_sum   = 0;
             rt_mutex_release(&g_sensor_mutex);
+
+            /* 传感器故障时中止 FFT 采集 */
+            if (fft_collecting) {
+                fft_collecting = 0;
+                fft_idx = 0;
+                LOG_W("[FFT] Collection aborted due to sensor failure");
+            }
         }
 
-        rt_thread_mdelay(VIB_SAMPLE_PERIOD_MS);
+        /* ── 延时：FFT 采集时 5ms (200Hz)，正常模式 20ms (50Hz) ── */
+        rt_thread_mdelay(fft_collecting ? 5 : VIB_SAMPLE_PERIOD_MS);
     }
 }
 

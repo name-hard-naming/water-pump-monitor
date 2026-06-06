@@ -115,7 +115,7 @@ void spi_sender_send_full(int16_t ax, int16_t ay, int16_t az,
                           int16_t temp, int16_t current_ma,
                           uint16_t voltage_mv, uint16_t power_mw,
                           uint8_t alarm_reason, uint8_t sensor_fault,
-                          uint8_t pump_state,
+                          uint8_t pump_state, uint8_t fault_type,
                           uint8_t *recv_cmd)
 {
     /* ── 构建主控发送帧 ── */
@@ -134,7 +134,7 @@ void spi_sender_send_full(int16_t ax, int16_t ay, int16_t az,
     frame.alarm_reason = alarm_reason;
     frame.sensor_fault = sensor_fault;
     frame.pump_state   = pump_state;
-    frame.reserved     = 0;
+    frame.fault_type   = fault_type;
     frame.tail         = 0x55AA;
 
     /* ── 全双工传输 ── */

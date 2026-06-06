@@ -41,7 +41,7 @@ typedef struct __attribute__((packed))
     uint8_t  alarm_reason;  /* 报警原因位标志                — 偏移 20 */
     uint8_t  sensor_fault;  /* 传感器故障位标志              — 偏移 21 */
     uint8_t  pump_state;    /* 水泵状态 (bit7=复位通知)      — 偏移 22 */
-    uint8_t  reserved;      /* 保留对齐                     — 偏移 23 */
+    uint8_t  fault_type;    /* FFT诊断故障类型 (0=正常)      — 偏移 23 */
     uint16_t tail;          /* 0x55AA                      — 偏移 24 */
 } pump_frame_t;             /* 总计 26 字节 */
 
@@ -76,7 +76,7 @@ void spi_sender_send_full(int16_t ax, int16_t ay, int16_t az,
                           int16_t temp, int16_t current_ma,
                           uint16_t voltage_mv, uint16_t power_mw,
                           uint8_t alarm_reason, uint8_t sensor_fault,
-                          uint8_t pump_state,
+                          uint8_t pump_state, uint8_t fault_type,
                           uint8_t *recv_cmd);
 
 #endif /* __SPI_SENDER_H__ */

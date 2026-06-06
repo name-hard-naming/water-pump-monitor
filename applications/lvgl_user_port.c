@@ -143,9 +143,17 @@ static void display_refresh(void)
                               "原因");
 
         /* 使用 alarm_reason 位标志（优先于旧版独立标志） */
-        if (d.alarm_reason & ALARM_REASON_VIB)
+        if (d.alarm_reason & ALARM_REASON_VIB) {
+            /* 振动报警 → 显示 FFT 诊断的具体故障类型 */
+            const char *fault_names[] = {
+                "正常", "不平衡", "不对中", "汽蚀", "空转", "轴承故障"
+            };
+            const char *fault_str = (d.fault_type <= 5)
+                                    ? fault_names[d.fault_type]
+                                    : "未知";
             offset += rt_snprintf(reason_buf + offset, sizeof(reason_buf) - offset,
-                                  "\n水泵异常振动");
+                                  "\n水泵异常振动(%s)", fault_str);
+        }
         if (d.alarm_reason & ALARM_REASON_CUR)
             offset += rt_snprintf(reason_buf + offset, sizeof(reason_buf) - offset,
                                   "\n水泵空转");

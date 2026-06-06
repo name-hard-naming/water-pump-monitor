@@ -27,6 +27,7 @@ struct pump_display_data {
     uint8_t  sensor_fault;    /* 传感器故障位标志 (SENSOR_FAULT_MPU6050|DS18B20|INA219) */
     uint16_t voltage_mv;      /* 电压 mV */
     uint16_t power_mw;        /* 功率 mW */
+    uint8_t  fault_type;      /* FFT 故障类型 (0=正常, 1=不平衡, 2=不对中, 3=汽蚀, 4=空转, 5=轴承) */
 };
 
 void lv_port_disp_init(void);
