@@ -394,8 +394,9 @@ static int cmd_fft_test(int argc, char **argv)
         return -1;
     }
 
-    /* 生成模拟测试数据：50Hz 正弦波（模拟不平衡）+ 少量噪声 */
-    float32_t test_x[FFT_SIZE], test_y[FFT_SIZE], test_z[FFT_SIZE];
+    /* 生成模拟测试数据：50Hz 正弦波（模拟不平衡）+ 少量噪声
+     * 注意：使用 static 避免在 tshell 线程栈(4096 字节)上分配 3072 字节 */
+    static float32_t test_x[FFT_SIZE], test_y[FFT_SIZE], test_z[FFT_SIZE];
     for (int i = 0; i < FFT_SIZE; i++) {
         float t = (float)i / SAMPLE_RATE_HZ;
         /* X 轴：50Hz 主频 + 100Hz 谐波（模拟不对中） */
