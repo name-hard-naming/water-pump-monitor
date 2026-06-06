@@ -45,7 +45,7 @@
 #define WDT_THREAD_TICK          20
 #define WDT_FEED_PERIOD_MS       500      /* 每 500ms 喂狗一次（看门狗超时 3s） */
 
-#define VIB_THREAD_STACK_SIZE    2048
+#define VIB_THREAD_STACK_SIZE    4096   /* FFT分析需要额外栈空间 */
 #define VIB_THREAD_PRIORITY      8        /* 高优先级 — 50Hz 振动采样，确保抓取峰值 */
 #define VIB_THREAD_TICK          20
 #define VIB_SAMPLE_PERIOD_MS     20       /* 50Hz = 20ms */

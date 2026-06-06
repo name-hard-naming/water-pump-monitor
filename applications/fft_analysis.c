@@ -336,10 +336,12 @@ pump_fault_type_t fft_analyze(const float32_t *samples_x,
         return PUMP_FAULT_NONE;
     }
 
-    /* ── 步骤 1: 三轴分别 FFT ── */
-    float32_t mag_x[FFT_SIZE / 2];
-    float32_t mag_y[FFT_SIZE / 2];
-    float32_t mag_z[FFT_SIZE / 2];
+    /* ── 步骤 1: 三轴分别 FFT ──
+     * 注意：使用 static 避免在 vib_mon 线程栈(仅 2048 字节)上分配
+     * 1536 字节导致栈溢出，破坏堆中互斥锁控制块，引发全线程死锁。 */
+    static float32_t mag_x[FFT_SIZE / 2];
+    static float32_t mag_y[FFT_SIZE / 2];
+    static float32_t mag_z[FFT_SIZE / 2];
 
     if (axis_fft(samples_x, FFT_SIZE, mag_x) != 0) return PUMP_FAULT_NONE;
     if (axis_fft(samples_y, FFT_SIZE, mag_y) != 0) return PUMP_FAULT_NONE;
