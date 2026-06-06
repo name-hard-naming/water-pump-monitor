@@ -13,7 +13,7 @@
 
 #include <rtthread.h>
 #include <rtdevice.h>
-
+//#include <arm_math.h>
 /* 应用模块头文件 */
 #include "alarm.h"
 #include "mpu6050.h"
