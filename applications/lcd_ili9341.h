@@ -29,8 +29,8 @@ extern "C"
 #ifndef PKG_ILI_9341_DC_PIN
 #define PKG_ILI_9341_DC_PIN     GET_PIN(B, 14)
 #define PKG_ILI_9341_RES_PIN    GET_PIN(B, 12)
-#define PKG_ILI_9341_CS_PIN     GET_PIN(B, 15)
-#define PKG_ILI_9341_BLK_PIN    GET_PIN(B, 13)
+#define PKG_ILI_9341_CS_PIN     GET_PIN(B, 13)
+#define PKG_ILI_9341_BLK_PIN    GET_PIN(B, 15)
 #endif
 
 #define LCD_DC_CLR  rt_pin_write(PKG_ILI_9341_DC_PIN, PIN_LOW)

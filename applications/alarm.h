@@ -16,7 +16,7 @@
 
 /* ---------- 报警引脚定义 (根据实际电路修改) ---------- */
 #define ALARM_LED_PIN       GET_PIN(C, 0)   // 灯光报警引脚，低电平点亮
-#define ALARM_RELAY_PIN     GET_PIN(C, 1)   // 继电器控制引脚
+#define ALARM_RELAY_PIN     GET_PIN(F, 3)   // 继电器控制引脚
 
 /* ---------- 蜂鸣器 PWM 引脚定义 ---------- */
 #define BUZZER_PWM_DEVICE   "pwm2"          // 使用的 PWM 设备名称（如 pwm3 对应 TIM3）

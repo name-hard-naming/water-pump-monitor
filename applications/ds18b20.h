@@ -16,7 +16,7 @@
 #include <board.h>
 
 /* DS18B20 数据引脚 (OneWire 总线) */
-#define DS18B20_PIN  GET_PIN(G, 9)
+#define DS18B20_PIN  GET_PIN(G, 8)
 
 /*
  * 读取一次 DS18B20 温度值（阻塞调用，内部等待转换完成约 750ms）
