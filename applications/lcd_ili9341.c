@@ -38,19 +38,21 @@ _lcd_dev lcddev;
 #define SOFT_SPI_MOSI_L()   GPIOC_BSRR = (1 << (12 + 16))
 #define SOFT_SPI_MISO_VAL() ((GPIOC_IDR & (1 << 11)) ? 1 : 0)
 
-// ==================== 快读 DC/CS/RES 引脚操作（BSRR 直写替代 rt_pin_write） ====================
+// ==================== 快读 DC/CS/RES/BLK 引脚操作（BSRR 直写替代 rt_pin_write） ====================
 #undef LCD_DC_CLR
 #undef LCD_DC_SET
 #undef LCD_CS_CLR
 #undef LCD_CS_SET
 #undef LCD_RES_CLR
 #undef LCD_RES_SET
+#undef LCD_BLK_CLR
 #define LCD_DC_CLR  GPIOB_BSRR = (1 << (14 + 16))   /* PB14 → low */
 #define LCD_DC_SET  GPIOB_BSRR = (1 << 14)           /* PB14 → high */
-#define LCD_CS_CLR  GPIOB_BSRR = (1 << (15 + 16))   /* PB15 → low */
-#define LCD_CS_SET  GPIOB_BSRR = (1 << 15)           /* PB15 → high */
+#define LCD_CS_CLR  GPIOB_BSRR = (1 << (13 + 16))   /* PB13 → low */
+#define LCD_CS_SET  GPIOB_BSRR = (1 << 13)           /* PB13 → high */
 #define LCD_RES_CLR GPIOB_BSRR = (1 << (12 + 16))   /* PB12 → low */
 #define LCD_RES_SET GPIOB_BSRR = (1 << 12)           /* PB12 → high */
+#define LCD_BLK_CLR GPIOB_BSRR = (1 << 15)           /* PB15 → high, 开背光 */
 
 // ==================== 时序控制 ====================
 
