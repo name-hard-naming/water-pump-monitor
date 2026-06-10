@@ -67,7 +67,7 @@ int spi_sender_init(void)
         return -RT_ERROR;
     }
 
-    LOG_I("SPI sender ready: bus=%s, device=%s, CS=PA4, mode=0, 5MHz, frame=%uB (26B expected)",
+    LOG_I("SPI sender ready: bus=%s, device=%s, CS=PA4, mode=0, 2MHz, frame=%uB (26B expected)",
           SPI_BUS_NAME, SPI_DEVICE_NAME, (unsigned)sizeof(pump_frame_t));
 
     return RT_EOK;
@@ -80,7 +80,11 @@ int spi_sender_init(void)
 static int send_frame(pump_frame_t *frame, slave_ctrl_frame_t *recv)
 {
     if (spi_dev == RT_NULL)
+    {
+
+        LOG_E("SPI transfer failed: NO SPI");
         return -RT_ERROR;
+    }
 
     rt_pin_write(SPI_CS_PIN, PIN_LOW);
     rt_hw_us_delay(50);  /* CS 建立时间 50μs（原 20μs），给从机更多准备时间 */

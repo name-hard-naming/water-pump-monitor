@@ -28,8 +28,7 @@ env.AppendUnique(CPPDEFINES = [])
 
 # Add global include paths for CMSIS, HAL, drivers, and applications
 env.AppendUnique(CPPPATH=[
-    'applications',
-    'applications/inc',
+    'applications', 
     'drivers',
     'drivers/include',
     'drivers/include/config',
