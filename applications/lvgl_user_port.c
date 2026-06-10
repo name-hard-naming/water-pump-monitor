@@ -74,6 +74,8 @@ static lv_obj_t *vib_pfx, *vib_val; /* 振动: + 数值 */
 static lv_obj_t *cur_pfx, *cur_val; /* 电流: + 数值 */
 static lv_obj_t *tmp_pfx, *tmp_val; /* 温度: + 数值 */
 static lv_obj_t *reason_label;      /* 报警原因 */
+static lv_obj_t *abnormal_label,*abnormal_label_1;      /* 传感器故障标志*/
+static lv_obj_t *time0, *time1;//运行时间
 
 /* 批量隐藏/显示 6 个数据标签 */
 static void data_labels_set_hidden(int hide)
@@ -98,9 +100,9 @@ static void display_refresh(void)
     data_labels_set_hidden(0);
 
     char buf[32];
-    /* 振动数值（故障时显示"异常"） */
+    /* 振动数值 */
     if (d.sensor_fault & SENSOR_FAULT_MPU6050) {
-        rt_snprintf(buf, sizeof(buf), ": 异常");
+        rt_snprintf(buf, sizeof(buf), ": ----");
         lv_obj_set_style_text_color(vib_val, lv_color_hex(0xFFA500), 0);  /* 橙色 */
     } else {
         rt_snprintf(buf, sizeof(buf), ": %d", (int)d.vib_sq_sum);
@@ -108,9 +110,9 @@ static void display_refresh(void)
     }
     lv_label_set_text(vib_val, buf);
 
-    /* 电流数值（故障时显示"异常"） */
+    /* 电流数值 */
     if (d.sensor_fault & SENSOR_FAULT_INA219) {
-        rt_snprintf(buf, sizeof(buf), ": 异常");
+        rt_snprintf(buf, sizeof(buf), ": --.--- A");
         lv_obj_set_style_text_color(cur_val, lv_color_hex(0xFFA500), 0);  /* 橙色 */
     } else {
         rt_snprintf(buf, sizeof(buf), ": %d.%03d A", d.cur_ma / 1000, d.cur_ma % 1000);
@@ -118,9 +120,9 @@ static void display_refresh(void)
     }
     lv_label_set_text(cur_val, buf);
 
-    /* 温度数值（故障时显示"异常"） */
+    /* 温度数值 */
     if (d.sensor_fault & SENSOR_FAULT_DS18B20) {
-        rt_snprintf(buf, sizeof(buf), ": 异常");
+        rt_snprintf(buf, sizeof(buf), ": --.- C");
         lv_obj_set_style_text_color(tmp_val, lv_color_hex(0xFFA500), 0);  /* 橙色 */
     } else {
         int sign = (d.temp_raw < 0) ? -1 : 1;
@@ -169,36 +171,71 @@ static void display_refresh(void)
 
         lv_label_set_text(reason_label, reason_buf);
         /* 原因紧挨"水泵已经停止"下方，隔一个中文字宽（16px） */
-        lv_obj_align_to(reason_label, title_label, LV_ALIGN_OUT_BOTTOM_MID, 0, 16);
+        lv_obj_align_to(reason_label, title_label, LV_ALIGN_OUT_BOTTOM_MID, 0, 0);
         lv_obj_clear_flag(reason_label, LV_OBJ_FLAG_HIDDEN);
         lv_obj_set_style_bg_color(lv_scr_act(), lv_color_hex(0x800000), LV_PART_MAIN);
+
+
+
+
+        /* 传感器故障检查 */
+       if (d.sensor_fault != 0) {
+           char fault_buf[96];
+           int foff = 0;
+//           foff += rt_snprintf(fault_buf + foff, sizeof(fault_buf) - foff,
+//                               "传感器故障");
+           if (d.sensor_fault & SENSOR_FAULT_MPU6050)
+               foff += rt_snprintf(fault_buf + foff, sizeof(fault_buf) - foff,
+                                   "MPU6050 ");
+           if (d.sensor_fault & SENSOR_FAULT_DS18B20)
+               foff += rt_snprintf(fault_buf + foff, sizeof(fault_buf) - foff,
+                                   "DS18B20 ");
+           if (d.sensor_fault & SENSOR_FAULT_INA219)
+               foff += rt_snprintf(fault_buf + foff, sizeof(fault_buf) - foff,
+                                   "INA219 ");
+
+           lv_label_set_text(abnormal_label_1, fault_buf);
+           lv_obj_set_style_text_color(abnormal_label_1, lv_color_hex(0xFFA500), 0); /* 橙色 */
+           lv_obj_clear_flag(abnormal_label, LV_OBJ_FLAG_HIDDEN);
+           lv_obj_clear_flag(abnormal_label_1, LV_OBJ_FLAG_HIDDEN);
+       }
+       else{
+           lv_obj_add_flag(abnormal_label, LV_OBJ_FLAG_HIDDEN);
+           lv_obj_add_flag(abnormal_label_1, LV_OBJ_FLAG_HIDDEN);
+       }
+
+
 
     } else {
         /* ========== 正常模式：绿底白字 ========== */
         lv_obj_add_flag(reason_label, LV_OBJ_FLAG_HIDDEN);
 
-        /* 传感器故障检查 */
-        if (d.sensor_fault != 0) {
-            char fault_buf[96];
-            int foff = 0;
-            foff += rt_snprintf(fault_buf + foff, sizeof(fault_buf) - foff,
-                                "传感器故障");
-            if (d.sensor_fault & SENSOR_FAULT_MPU6050)
-                foff += rt_snprintf(fault_buf + foff, sizeof(fault_buf) - foff,
-                                    "\nMPU6050异常");
-            if (d.sensor_fault & SENSOR_FAULT_DS18B20)
-                foff += rt_snprintf(fault_buf + foff, sizeof(fault_buf) - foff,
-                                    "\nDS18B20异常");
-            if (d.sensor_fault & SENSOR_FAULT_INA219)
-                foff += rt_snprintf(fault_buf + foff, sizeof(fault_buf) - foff,
-                                    "\nINA219异常");
 
-            lv_label_set_text(title_label, fault_buf);
-            lv_obj_set_style_text_color(title_label, lv_color_hex(0xFFA500), 0); /* 橙色 */
-            lv_obj_clear_flag(title_label, LV_OBJ_FLAG_HIDDEN);
-            lv_obj_set_style_bg_color(lv_scr_act(), lv_color_hex(0x4A2000), LV_PART_MAIN); /* 暗橙底 */
+        /* 传感器故障检查 */
+       if (d.sensor_fault != 0) {
+           char fault_buf[96];
+           int foff = 0;
+//           foff += rt_snprintf(fault_buf + foff, sizeof(fault_buf) - foff,
+//                               "传感器故障");
+           if (d.sensor_fault & SENSOR_FAULT_MPU6050)
+               foff += rt_snprintf(fault_buf + foff, sizeof(fault_buf) - foff,
+                                   "MPU6050 ");
+           if (d.sensor_fault & SENSOR_FAULT_DS18B20)
+               foff += rt_snprintf(fault_buf + foff, sizeof(fault_buf) - foff,
+                                   "DS18B20 ");
+           if (d.sensor_fault & SENSOR_FAULT_INA219)
+               foff += rt_snprintf(fault_buf + foff, sizeof(fault_buf) - foff,
+                                   "INA219 ");
+
+           lv_label_set_text(abnormal_label_1, fault_buf);
+           lv_obj_set_style_text_color(abnormal_label_1, lv_color_hex(0xFFA500), 0); /* 橙色 */
+           lv_obj_clear_flag(abnormal_label, LV_OBJ_FLAG_HIDDEN);
+           lv_obj_clear_flag(abnormal_label_1, LV_OBJ_FLAG_HIDDEN);
+           lv_obj_set_style_bg_color(lv_scr_act(), lv_color_hex(0x4A2000), LV_PART_MAIN); /* 暗橙底 */
         } else {
-            lv_label_set_text(title_label, "正常运行");
+            lv_obj_add_flag(abnormal_label, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(abnormal_label_1, LV_OBJ_FLAG_HIDDEN);
+            lv_label_set_text(title_label, "水泵正常运行");
             lv_obj_set_style_text_color(title_label, lv_color_hex(0xFFFF00), 0);
             lv_obj_clear_flag(title_label, LV_OBJ_FLAG_HIDDEN);
             lv_obj_set_style_bg_color(lv_scr_act(), lv_color_hex(0x006000), LV_PART_MAIN);
@@ -273,6 +310,40 @@ void lv_user_gui_init(void)
     lv_obj_set_style_text_color(reason_label, lv_color_hex(0xFFFFFF), 0);
     lv_obj_align(reason_label, LV_ALIGN_CENTER, 0, 0);
     lv_obj_add_flag(reason_label, LV_OBJ_FLAG_HIDDEN);
+
+
+    /* ---- 传感器故障（中文，初始隐藏） ---- */
+    abnormal_label = lv_label_create(lv_scr_act());
+   lv_label_set_text(abnormal_label, "发生故障的传感器");
+   lv_obj_set_style_text_font(abnormal_label, &my_font_chinese_16, 0);
+   lv_obj_set_style_text_color(abnormal_label, lv_color_hex(0xFFFFFF), 0);
+   lv_obj_align(abnormal_label, LV_ALIGN_BOTTOM_MID, -0, -56);
+   lv_obj_add_flag(abnormal_label, LV_OBJ_FLAG_HIDDEN);
+
+
+   /* ---- 传感器内容（初始隐藏） ---- */
+     abnormal_label_1 = lv_label_create(lv_scr_act());
+     lv_obj_set_style_text_font(abnormal_label_1, &lv_font_montserrat_14, 0);
+     lv_obj_set_style_text_color(abnormal_label_1, lv_color_hex(0xFFFFFF), 0);
+     lv_obj_align(abnormal_label_1, LV_ALIGN_BOTTOM_MID, 0, -40);
+     lv_obj_add_flag(abnormal_label_1, LV_OBJ_FLAG_HIDDEN);
+
+     /* ---- 运行时间--- */
+     time0 = lv_label_create(lv_scr_act());
+     lv_label_set_text(time0, "设备已运行");
+     lv_obj_set_style_text_font(time0, &my_font_chinese_16, 0);
+     lv_obj_set_style_text_color(time0, lv_color_hex(0xFFFFFF), 0);
+     lv_obj_align(time0,LV_ALIGN_BOTTOM_LEFT, 0, 0);
+
+
+
+     /* ---- 运行时间--- */
+     time1 = lv_label_create(lv_scr_act());
+     lv_label_set_text(time1, ":---");
+     lv_obj_set_style_text_font(time1, &lv_font_montserrat_14, 0);
+     lv_obj_set_style_text_color(time1, lv_color_hex(0xFFFFFF), 0);
+     lv_obj_align_to(time1,time0,LV_ALIGN_BOTTOM_MID, 48, 0);
+
 
     /* 500ms 刷新 */
     lv_timer_create(display_refresh_cb, 500, NULL);

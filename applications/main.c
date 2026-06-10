@@ -517,15 +517,16 @@ static void vib_monitor_thread_entry(void *parameter)
                 LOG_E("MPU6050 read failed %d times — enabling backoff delay", fail_count);
             }
 
-            mpu6050_reinit();
 
-            rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
-            g_sensor.sensor_fault |= SENSOR_FAULT_MPU6050;
-            g_sensor.accel.x      = 0;
-            g_sensor.accel.y      = 0;
-            g_sensor.accel.z      = 0;
-            g_sensor.vib_sq_sum   = 0;
-            rt_mutex_release(&g_sensor_mutex);
+                  rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+                            g_sensor.sensor_fault |= SENSOR_FAULT_MPU6050;
+                            g_sensor.accel.x      = 0;
+                            g_sensor.accel.y      = 0;
+                            g_sensor.accel.z      = 0;
+                            g_sensor.vib_sq_sum   = 0;
+                  rt_mutex_release(&g_sensor_mutex);
+
+                  mpu6050_reinit();
 
             /* 传感器故障时中止 FFT 采集并喂狗 */
             if (fft_collecting) {
@@ -540,8 +541,8 @@ static void vib_monitor_thread_entry(void *parameter)
          *      I2C 连续失败时使用更长延时避免死循环 ── */
         if (fft_collecting) {
             rt_thread_mdelay(5);
-        } else if (fail_count > I2C_FAIL_BACKOFF) {
-            rt_thread_mdelay(100);  /* 退避：100ms 间隔，降低 CPU 占用 */
+        } else if (fail_count > 0) {
+            rt_thread_mdelay(1000);  /* 退避：100ms 间隔，降低 CPU 占用 */
         } else {
             rt_thread_mdelay(VIB_SAMPLE_PERIOD_MS);
         }
@@ -796,6 +797,11 @@ static void temp_monitor_thread_entry(void *parameter)
             rt_mutex_release(&g_sensor_mutex);
 
             temp = last_valid_temp;  /* 保持上一次有效值用于后续判断 */
+//            spi_communicate();
+//            lcd_display_update();
+//            rt_thread_mdelay(TEMP_SAMPLE_PERIOD_MS);
+//
+//               continue;   // 跳过后面的串口打印和三级消抖
         }
         /* ── 读成功 → 清除故障标志，二级过滤 ── */
         else {
@@ -937,7 +943,7 @@ static int system_hw_init(void)
     if (spi_lcd_init(0) != RT_EOK) {
         LOG_E("LCD init failed!");
     } else {
-        LCD_Clear(BLACK);
+        LCD_Clear(BLUE);
     }
 
     /* 6. 传感器共享数据互斥锁初始化 */
