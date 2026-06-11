@@ -27,7 +27,7 @@
 /* ==================== 水泵状态标志 ==================== */
 #define PUMP_STATE_RESET_NOTIFY  0x80  /* bit7: 主控复位通知 */
 
-/* ==================== 主控→从机 数据帧 (30 字节, packed) ==================== */
+/* ==================== 主控→从机 数据帧 (44 字节, packed) ==================== */
 typedef struct __attribute__((packed))
 {
     uint16_t head;          /* 0xAA55                      — 偏移 0 */
@@ -44,18 +44,25 @@ typedef struct __attribute__((packed))
     uint8_t  pump_state;    /* 水泵状态 (bit7=复位通知)      — 偏移 22 */
     uint8_t  fault_type;    /* FFT诊断故障类型 (0=正常)      — 偏移 23 */
     uint32_t runtime_seconds; /* 设备运行时间 (秒)            — 偏移 24 */
-    uint16_t tail;          /* 0x55AA                      — 偏移 28 */
-} pump_frame_t;             /* 总计 30 字节 */
+    uint16_t fault_cnt_imbalance;    /* 不平衡次数          — 偏移 28 */
+    uint16_t fault_cnt_misalignment; /* 不对中次数          — 偏移 30 */
+    uint16_t fault_cnt_cavitation;   /* 汽蚀次数            — 偏移 32 */
+    uint16_t fault_cnt_dryrun;       /* 空转次数            — 偏移 34 */
+    uint16_t fault_cnt_bearing;      /* 轴承故障次数         — 偏移 36 */
+    uint16_t alarm_cnt_vib;          /* 异常振动报警次数      — 偏移 38 */
+    uint16_t alarm_cnt_temp;         /* 温度过高报警次数      — 偏移 40 */
+    uint16_t tail;          /* 0x55AA                      — 偏移 42 */
+} pump_frame_t;             /* 总计 44 字节 */
 
-/* ==================== 从机→主控 控制帧 (30 字节, packed) ==================== */
+/* ==================== 从机→主控 控制帧 (44 字节, packed) ==================== */
 typedef struct __attribute__((packed))
 {
     uint16_t head;          /* 0x55AA            — 偏移 0 */
     uint8_t  cmd;           /* 0x01=启动, 0x00=停止 — 偏移 2 */
     uint8_t  flags;         /* 保留标志位           — 偏移 3 */
-    uint8_t  reserve[24];   /* 填充至 30 字节      — 偏移 4 */
-    uint16_t tail;          /* 0xAA55            — 偏移 28 */
-} slave_ctrl_frame_t;       /* 总计 30 字节 */
+    uint8_t  reserve[38];   /* 填充至 44 字节      — 偏移 4 */
+    uint16_t tail;          /* 0xAA55            — 偏移 42 */
+} slave_ctrl_frame_t;       /* 总计 44 字节 */
 
 /* ==================== API 函数 ==================== */
 int spi_sender_init(void);
@@ -73,7 +80,9 @@ int spi_sender_init(void);
  * @param  pump_state    水泵状态 (bit7=复位通知)
  * @param  fault_type    FFT 故障类型
  * @param  runtime_seconds 设备运行时间 (秒)
- * @param  recv_cmd      输出: 从机返回的命令 (0x01=启动, 0x00=停止, 0xFF=无效)
+ * @param  fc_imbalance, fc_misalign, fc_cavitation, fc_dryrun, fc_bearing  FFT 故障次数
+ * @param  ac_vib, ac_temp  异常振动/温度过高 报警次数
+ * @param  recv_cmd         输出: 从机返回的命令 (0x01=启动, 0x00=停止, 0xFF=无效)
  */
 void spi_sender_send_full(int16_t ax, int16_t ay, int16_t az,
                           uint32_t sq_sum,
@@ -82,6 +91,10 @@ void spi_sender_send_full(int16_t ax, int16_t ay, int16_t az,
                           uint8_t alarm_reason, uint8_t sensor_fault,
                           uint8_t pump_state, uint8_t fault_type,
                           uint32_t runtime_seconds,
+                          uint16_t fc_imbalance, uint16_t fc_misalign,
+                          uint16_t fc_cavitation, uint16_t fc_dryrun,
+                          uint16_t fc_bearing,
+                          uint16_t ac_vib, uint16_t ac_temp,
                           uint8_t *recv_cmd);
 
 #endif /* __SPI_SENDER_H__ */

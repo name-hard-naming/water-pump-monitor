@@ -105,6 +105,17 @@ static struct
     /* ── FFT 频谱诊断结果（vib_mon 写入，LCD/SPI 只读） ── */
     uint8_t  fault_type;          /* 故障类型 (pump_fault_type_t) */
     float    fft_rpm;             /* FFT 估算转速 (RPM) */
+
+    /* ── FFT 故障发生次数统计（vib_mon 写入，LCD 只读） ── */
+    uint16_t fault_cnt_imbalance;     /* 不平衡 次数 */
+    uint16_t fault_cnt_misalignment;  /* 不对中 次数 */
+    uint16_t fault_cnt_cavitation;    /* 汽蚀 次数 */
+    uint16_t fault_cnt_dryrun;        /* 空转 次数（FFT+电流报警累计） */
+    uint16_t fault_cnt_bearing;       /* 轴承故障 次数 */
+
+    /* ── 传感器报警次数统计（各传感器线程写入） ── */
+    uint16_t alarm_cnt_vib;           /* 异常振动报警 次数 */
+    uint16_t alarm_cnt_temp;          /* 温度过高报警 次数 */
 } g_sensor;
 
 /* INA219 设备句柄（仅 ina219_mon 线程访问，无需锁） */
@@ -262,6 +273,8 @@ static void spi_communicate(void)
     int16_t  cur_ma_val;
     uint16_t volt_mv_val;
     uint16_t pow_mw_val;
+    uint16_t fc_imbalance, fc_misalign, fc_cavitation, fc_dryrun, fc_bearing;
+    uint16_t ac_vib, ac_temp;
     uint8_t  recv_cmd = 0xFF;
     uint32_t sq;
 
@@ -273,6 +286,13 @@ static void spi_communicate(void)
     sensor_fault = g_sensor.sensor_fault;
     pump_state   = g_sensor.alarm_active ? 0 : 1;  /* 0=停止/报警, 1=正常运行 */
     fault_type   = g_sensor.fault_type;
+    fc_imbalance    = g_sensor.fault_cnt_imbalance;
+    fc_misalign     = g_sensor.fault_cnt_misalignment;
+    fc_cavitation   = g_sensor.fault_cnt_cavitation;
+    fc_dryrun       = g_sensor.fault_cnt_dryrun;
+    fc_bearing      = g_sensor.fault_cnt_bearing;
+    ac_vib          = g_sensor.alarm_cnt_vib;
+    ac_temp         = g_sensor.alarm_cnt_temp;
 
     /* INA219 数据也来自 g_sensor */
     {
@@ -296,6 +316,9 @@ static void spi_communicate(void)
                          temp_val, cur_ma_val, volt_mv_val, pow_mw_val,
                          alarm_reason, sensor_fault, pump_state, fault_type,
                          rt_tick_get() / RT_TICK_PER_SECOND,
+                         fc_imbalance, fc_misalign, fc_cavitation,
+                         fc_dryrun, fc_bearing,
+                         ac_vib, ac_temp,
                          &recv_cmd);
     rt_mutex_release(&g_spi_mutex);
 
@@ -364,6 +387,17 @@ static void lcd_display_update(void)
     disp.sensor_fault = g_sensor.sensor_fault;
     disp.fault_type   = g_sensor.fault_type;
 
+    /* FFT 故障次数统计 */
+    disp.fault_cnt_imbalance    = g_sensor.fault_cnt_imbalance;
+    disp.fault_cnt_misalignment = g_sensor.fault_cnt_misalignment;
+    disp.fault_cnt_cavitation   = g_sensor.fault_cnt_cavitation;
+    disp.fault_cnt_dryrun       = g_sensor.fault_cnt_dryrun;
+    disp.fault_cnt_bearing      = g_sensor.fault_cnt_bearing;
+
+    /* 传感器报警次数统计 */
+    disp.alarm_cnt_vib  = g_sensor.alarm_cnt_vib;
+    disp.alarm_cnt_temp = g_sensor.alarm_cnt_temp;
+
     /* INA219 电参数也来自 g_sensor */
     {
         float current = g_sensor.current;
@@ -412,7 +446,7 @@ static void vib_monitor_thread_entry(void *parameter)
     int fft_idx = 0;          /* 当前采集索引 */
 
     /* FFT 分析间隔：正常模式下 500 个周期 (500×20ms=10s) */
-    #define FFT_INTERVAL_CYCLES  100
+    #define FFT_INTERVAL_CYCLES  500   /* 500×20ms=10s，降低频率避免模型未适配时误报过快 */
     /* I2C 连续失败退避阈值：超过此次数后加长延时避免死循环 */
   //  #define I2C_FAIL_BACKOFF     10
 
@@ -453,6 +487,7 @@ static void vib_monitor_thread_entry(void *parameter)
 
             if (was_normal) {
                 g_sensor.alarm_reason |= ALARM_REASON_VIB;
+                g_sensor.alarm_cnt_vib++;    /* 异常振动报警次数+1 */
                 if (!g_sensor.alarm_active) {
                     g_sensor.alarm_active       = 1;
                     g_sensor.alarm_trigger_tick = rt_tick_get();
@@ -503,6 +538,15 @@ static void vib_monitor_thread_entry(void *parameter)
                     rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
                     g_sensor.fault_type = (uint8_t)fault;
                     g_sensor.fft_rpm    = rpm;
+                    /* 累加故障发生次数（LCD 右侧显示，正常状态不计） */
+                    switch (fault) {
+                        case PUMP_FAULT_IMBALANCE:    g_sensor.fault_cnt_imbalance++;    break;
+                        case PUMP_FAULT_MISALIGNMENT: g_sensor.fault_cnt_misalignment++; break;
+                        case PUMP_FAULT_CAVITATION:   g_sensor.fault_cnt_cavitation++;   break;
+                        case PUMP_FAULT_DRY_RUN:      g_sensor.fault_cnt_dryrun++;       break;
+                        case PUMP_FAULT_BEARING:      g_sensor.fault_cnt_bearing++;      break;
+                        default: break;
+                    }
                     rt_mutex_release(&g_sensor_mutex);
 
                     rt_kprintf("[FFT] Analysis complete: %s (RPM≈%.0f)\n",
@@ -742,6 +786,7 @@ static void ina219_monitor_thread_entry(void *parameter)
                     if (!g_sensor.alarm_active) {
                         g_sensor.cur_alarm          = 1;
                         g_sensor.alarm_reason      |= ALARM_REASON_CUR;
+                        g_sensor.fault_cnt_dryrun++;   /* 空转次数（电流低报警 + FFT 空转检测） */
                         g_sensor.alarm_active       = 1;
                         g_sensor.alarm_trigger_tick = rt_tick_get();
                         g_sensor.restart_delay      = RESTART_DELAY_CYCLES;
@@ -953,6 +998,7 @@ static void temp_monitor_thread_entry(void *parameter)
                 if (temp_high_count >= 2 && !g_sensor.temp_alarm) {
                     g_sensor.temp_alarm = 1;
                     g_sensor.alarm_reason |= ALARM_REASON_TEMP;
+                    g_sensor.alarm_cnt_temp++;   /* 温度过高报警次数+1 */
                     was_normal = 1;
                     LOG_D("Temp debounce: %d consecutive high samples -> ALARM", temp_high_count);
                 }

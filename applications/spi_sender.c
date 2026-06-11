@@ -67,7 +67,7 @@ int spi_sender_init(void)
         return -RT_ERROR;
     }
 
-    LOG_I("SPI sender ready: bus=%s, device=%s, CS=PA4, mode=0, 2MHz, frame=%uB (30B expected)",
+    LOG_I("SPI sender ready: bus=%s, device=%s, CS=PA4, mode=0, 2MHz, frame=%uB (44B expected)",
           SPI_BUS_NAME, SPI_DEVICE_NAME, (unsigned)sizeof(pump_frame_t));
 
     return RT_EOK;
@@ -89,7 +89,7 @@ static int send_frame(pump_frame_t *frame, slave_ctrl_frame_t *recv)
     rt_pin_write(SPI_CS_PIN, PIN_LOW);
     rt_hw_us_delay(50);  /* CS 建立时间 50μs（原 20μs），给从机更多准备时间 */
 
-    /* 全双工传输 30 字节：发送主控数据，同时接收从机控制帧 */
+    /* 全双工传输 44 字节：发送主控数据，同时接收从机控制帧 */
     rt_ssize_t ret = rt_spi_transfer(spi_dev,
                                      frame,
                                      recv,
@@ -121,27 +121,38 @@ void spi_sender_send_full(int16_t ax, int16_t ay, int16_t az,
                           uint8_t alarm_reason, uint8_t sensor_fault,
                           uint8_t pump_state, uint8_t fault_type,
                           uint32_t runtime_seconds,
+                          uint16_t fc_imbalance, uint16_t fc_misalign,
+                          uint16_t fc_cavitation, uint16_t fc_dryrun,
+                          uint16_t fc_bearing,
+                          uint16_t ac_vib, uint16_t ac_temp,
                           uint8_t *recv_cmd)
 {
     /* ── 构建主控发送帧 ── */
     pump_frame_t frame;
     memset(&frame, 0, sizeof(frame));
 
-    frame.head            = 0xAA55;
-    frame.acc_x           = ax;
-    frame.acc_y           = ay;
-    frame.acc_z           = az;
-    frame.sq_sum          = sq_sum;
-    frame.temp            = temp;
-    frame.current_ma      = current_ma;
-    frame.voltage_mv      = voltage_mv;
-    frame.power_mw        = power_mw;
-    frame.alarm_reason    = alarm_reason;
-    frame.sensor_fault    = sensor_fault;
-    frame.pump_state      = pump_state;
-    frame.fault_type      = fault_type;
-    frame.runtime_seconds = runtime_seconds;
-    frame.tail            = 0x55AA;
+    frame.head                 = 0xAA55;
+    frame.acc_x                = ax;
+    frame.acc_y                = ay;
+    frame.acc_z                = az;
+    frame.sq_sum               = sq_sum;
+    frame.temp                 = temp;
+    frame.current_ma           = current_ma;
+    frame.voltage_mv           = voltage_mv;
+    frame.power_mw             = power_mw;
+    frame.alarm_reason         = alarm_reason;
+    frame.sensor_fault         = sensor_fault;
+    frame.pump_state           = pump_state;
+    frame.fault_type           = fault_type;
+    frame.runtime_seconds      = runtime_seconds;
+    frame.fault_cnt_imbalance    = fc_imbalance;
+    frame.fault_cnt_misalignment = fc_misalign;
+    frame.fault_cnt_cavitation   = fc_cavitation;
+    frame.fault_cnt_dryrun       = fc_dryrun;
+    frame.fault_cnt_bearing      = fc_bearing;
+    frame.alarm_cnt_vib          = ac_vib;
+    frame.alarm_cnt_temp         = ac_temp;
+    frame.tail                 = 0x55AA;
 
     /* ── 全双工传输 ── */
     slave_ctrl_frame_t recv;

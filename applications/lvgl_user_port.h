@@ -29,6 +29,17 @@ struct pump_display_data {
     uint16_t power_mw;        /* 功率 mW */
     uint8_t  fault_type;      /* FFT 故障类型 (0=正常, 1=不平衡, 2=不对中, 3=汽蚀, 4=空转, 5=轴承) */
     uint32_t runtime_seconds; /* 设备运行时间 (秒) */
+
+    /* ── FFT 故障发生次数统计（vib_mon 写入） ── */
+    uint16_t fault_cnt_imbalance;     /* 不平衡 次数 */
+    uint16_t fault_cnt_misalignment;  /* 不对中 次数 */
+    uint16_t fault_cnt_cavitation;    /* 汽蚀 次数 */
+    uint16_t fault_cnt_dryrun;        /* 空转 次数（FFT+电流报警累计） */
+    uint16_t fault_cnt_bearing;       /* 轴承故障 次数 */
+
+    /* ── 传感器报警次数统计 ── */
+    uint16_t alarm_cnt_vib;           /* 异常振动报警 次数 */
+    uint16_t alarm_cnt_temp;          /* 温度过高报警 次数 */
 };
 
 void lv_port_disp_init(void);
