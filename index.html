@@ -209,7 +209,35 @@
             </div>
         </div>
 
-        <!-- ====== 第二行：振动波形（全宽） ====== -->
+        <!-- ====== 第二行：故障统计 | 运行时间 ====== -->
+        <div class="grid">
+            <!-- 故障统计卡片 -->
+            <div class="card full-width">
+                <div class="card-header"><i class="fas fa-exclamation-triangle"></i> 故障与报警统计</div>
+                <div style="display:flex; flex-wrap:wrap; gap:12px 30px; padding:10px 0;">
+                    <div style="flex:1; min-width:120px; font-size:0.95rem;">
+                        <span style="color:#a4b0be;">FFT诊断:</span><br>
+                        <span>不平衡: <b id="fcImbalance" style="color:#ffa502;">0</b></span><br>
+                        <span>不对中: <b id="fcMisalign" style="color:#ffa502;">0</b></span><br>
+                        <span>汽蚀:   <b id="fcCavitation" style="color:#ffa502;">0</b></span><br>
+                        <span>空转:   <b id="fcDryrun" style="color:#ffa502;">0</b></span><br>
+                        <span>轴承故障: <b id="fcBearing" style="color:#ffa502;">0</b></span>
+                    </div>
+                    <div style="flex:1; min-width:120px; font-size:0.95rem;">
+                        <span style="color:#a4b0be;">传感器报警:</span><br>
+                        <span>异常振动: <b id="acVib" style="color:#ff4757;">0</b></span><br>
+                        <span>温度过高: <b id="acTemp" style="color:#ff4757;">0</b></span>
+                    </div>
+                    <div style="flex:1; min-width:140px; font-size:0.95rem;">
+                        <span style="color:#a4b0be;">运行信息:</span><br>
+                        <span>设备已运行: <b id="runtimeDisplay" style="color:#2ed573;">--h--m--s</b></span><br>
+                        <span>FFT诊断: <b id="faultNameDisplay" style="color:#ffa502;">正常</b></span>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- ====== 第三行：振动波形（全宽） ====== -->
         <div class="grid">
             <!-- 5. 振动波形（X/Y/Z 三轴加速度曲线） -->
             <div class="card full-width">
@@ -294,9 +322,10 @@
         const waveData = { x: [], y: [], z: [], temp: [], cur: [] };
 
         /* 报警原因 & 传感器故障位标志 (与主控端 spi_sender.h 保持一致) */
-        const ALARM_REASON_VIB  = 0x01;
-        const ALARM_REASON_TEMP = 0x02;
-        const ALARM_REASON_CUR  = 0x04;
+        const ALARM_REASON_VIB   = 0x01;
+        const ALARM_REASON_TEMP  = 0x02;
+        const ALARM_REASON_CUR   = 0x04;
+        const ALARM_REASON_LOCAL = 0x08;   /* 本地 LCD 按钮停止 */
         const SENSOR_FAULT_MPU6050 = 0x01;
         const SENSOR_FAULT_DS18B20 = 0x02;
         const SENSOR_FAULT_INA219  = 0x04;
@@ -358,6 +387,16 @@
             document.getElementById('voltVal').textContent = '--.--';
             document.getElementById('powVal').textContent = '--.--';
             document.getElementById('stopReasonBar').textContent = '';
+            document.getElementById('fcImbalance').textContent = '0';
+            document.getElementById('fcMisalign').textContent = '0';
+            document.getElementById('fcCavitation').textContent = '0';
+            document.getElementById('fcDryrun').textContent = '0';
+            document.getElementById('fcBearing').textContent = '0';
+            document.getElementById('acVib').textContent = '0';
+            document.getElementById('acTemp').textContent = '0';
+            document.getElementById('runtimeDisplay').textContent = '--h--m--s';
+            document.getElementById('faultNameDisplay').textContent = '正常';
+            document.getElementById('faultNameDisplay').style.color = '#2ed573';
         }
 
         function setEspOnline(online) {
@@ -586,9 +625,9 @@
             /* ── 停机原因（解码 alarm_reason 位标志 + FFT 故障类型） ── */
             let alarmR = data.alarm_reason ?? 0;
             let faultType = data.fault_type ?? 0;
+            let stopReason = data.stop_reason || '';
             let reasons = [];
             if (alarmR & ALARM_REASON_VIB) {
-                /* 振动报警 → 显示 FFT 诊断的具体故障类型 */
                 let faultName = FAULT_NAMES[faultType] || '振动异常';
                 reasons.push('振动异常(' + faultName + ')');
             }
@@ -598,6 +637,9 @@
             if (reasons.length > 0) {
                 reasonEl.textContent = '停机原因: ' + reasons.join(' + ');
                 reasonEl.style.color = '#ff4757';
+            } else if (stopReason) {
+                reasonEl.textContent = '停机原因: ' + stopReason;
+                reasonEl.style.color = '#ffa502';
             } else if (status.includes('停止') || status.includes('故障')) {
                 reasonEl.textContent = '停机原因: 远程控制停止';
                 reasonEl.style.color = '#ffa502';
@@ -617,6 +659,26 @@
                     pumpStateEl.style.color = '#ffa502';  /* 橙色预警 */
                 }
             }
+
+            /* ── 故障统计更新 ── */
+            document.getElementById('fcImbalance').textContent = data.fc_imbalance ?? 0;
+            document.getElementById('fcMisalign').textContent = data.fc_misalign ?? 0;
+            document.getElementById('fcCavitation').textContent = data.fc_cavitation ?? 0;
+            document.getElementById('fcDryrun').textContent = data.fc_dryrun ?? 0;
+            document.getElementById('fcBearing').textContent = data.fc_bearing ?? 0;
+            document.getElementById('acVib').textContent = data.ac_vib ?? 0;
+            document.getElementById('acTemp').textContent = data.ac_temp ?? 0;
+
+            /* ── 运行时间 ── */
+            let rt = data.runtime_s ?? 0;
+            let h = Math.floor(rt / 3600), m = Math.floor((rt % 3600) / 60), s = rt % 60;
+            document.getElementById('runtimeDisplay').textContent = h + 'h' + m + 'm' + s + 's';
+
+            /* ── FFT 诊断状态 ── */
+            let fName = FAULT_NAMES[faultType] || '未知';
+            let fEl = document.getElementById('faultNameDisplay');
+            fEl.textContent = fName;
+            fEl.style.color = (faultType > 0) ? '#ff4757' : '#2ed573';
 
             const now = new Date().toLocaleTimeString();
             document.getElementById('lastUpdate').textContent = `最后更新: ${now}`;
