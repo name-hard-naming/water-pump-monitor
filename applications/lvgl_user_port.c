@@ -376,7 +376,7 @@ void lv_user_gui_init(void)
         /* 开启按钮 — 屏幕左边，标题下两行（标题 y=30, 行高 16, 30+32=62） */
         lv_obj_t *btn_start = lv_btn_create(lv_scr_act());
         lv_obj_set_size(btn_start, 52, 28);
-        lv_obj_align(btn_start, LV_ALIGN_TOP_LEFT, 5, 62);
+        lv_obj_align(btn_start, LV_ALIGN_TOP_LEFT, 5, 16);
         lv_obj_set_style_bg_color(btn_start, lv_color_hex(0x006000), LV_STATE_DEFAULT);
         lv_obj_add_event_cb(btn_start, btn_start_handler, LV_EVENT_CLICKED, NULL);
         lv_obj_t *lbl_start = lv_label_create(btn_start);
@@ -387,7 +387,7 @@ void lv_user_gui_init(void)
         /* 关闭按钮 — 屏幕右边，标题下两行 */
         lv_obj_t *btn_stop = lv_btn_create(lv_scr_act());
         lv_obj_set_size(btn_stop, 52, 28);
-        lv_obj_align(btn_stop, LV_ALIGN_TOP_RIGHT, -5, 62);
+        lv_obj_align(btn_stop, LV_ALIGN_TOP_RIGHT, -5, 16);
         lv_obj_set_style_bg_color(btn_stop, lv_color_hex(0x800000), LV_STATE_DEFAULT);
         lv_obj_add_event_cb(btn_stop, btn_stop_handler, LV_EVENT_CLICKED, NULL);
         lv_obj_t *lbl_stop = lv_label_create(btn_stop);
