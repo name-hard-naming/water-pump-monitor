@@ -54,13 +54,14 @@ static EventGroupHandle_t s_wifi_event_group;
 #define ALARM_REASON_VIB   0x01
 #define ALARM_REASON_TEMP  0x02
 #define ALARM_REASON_CUR   0x04
+#define ALARM_REASON_LOCAL 0x08   /* 本地 LCD 按钮停止 */
 
 /* ==================== 传感器故障位标志 ==================== */
 #define SENSOR_FAULT_MPU6050  0x01
 #define SENSOR_FAULT_DS18B20  0x02
 #define SENSOR_FAULT_INA219   0x04
 
-/* ==================== 定长二进制帧结构体 (26 字节 packed) ==================== */
+/* ==================== 定长二进制帧结构体 (44 字节 packed) ==================== */
 typedef struct __attribute__((packed)) {
     uint16_t head;          /* 0xAA55 */
     int16_t  acc_x;
@@ -75,8 +76,16 @@ typedef struct __attribute__((packed)) {
     uint8_t  sensor_fault;  /* 位标志 */
     uint8_t  pump_state;    /* bit7=复位通知 */
     uint8_t  fault_type;    /* FFT诊断故障类型 (0=正常,1=不平衡,2=不对中,3=汽蚀,4=空转,5=轴承故障) */
+    uint32_t runtime_seconds;      /* 设备运行时间 (秒) */
+    uint16_t fault_cnt_imbalance;    /* 不平衡次数 */
+    uint16_t fault_cnt_misalignment; /* 不对中次数 */
+    uint16_t fault_cnt_cavitation;   /* 汽蚀次数 */
+    uint16_t fault_cnt_dryrun;       /* 空转次数 */
+    uint16_t fault_cnt_bearing;      /* 轴承故障次数 */
+    uint16_t alarm_cnt_vib;          /* 异常振动报警次数 */
+    uint16_t alarm_cnt_temp;         /* 温度过高报警次数 */
     uint16_t tail;          /* 0x55AA */
-} pump_frame_t;  /* 26 字节 */
+} pump_frame_t;  /* 44 字节 */
 
 /* ==================== 全局变量 ==================== */
 static int s_retry_num = 0;                 // 仅用于日志，不再限制重连次数
@@ -143,12 +152,12 @@ static void mqtt_app_start(void)
 /* ==================== 任务 1：SPI 硬件接收 + 回传命令 ==================== */
 static void spi_slave_task(void *pvParameters)
 {
-    ESP_LOGI(TAG, "[SPI Task] Started on Core %d, frame_size=%u bytes (expected 26)",
+    ESP_LOGI(TAG, "[SPI Task] Started on Core %d, frame_size=%u bytes (expected 44)",
              xPortGetCoreID(), (unsigned)sizeof(pump_frame_t));
 
     pump_frame_t local_recv_frame;
-    /* SPI 从机响应帧 (26B): head(2) + cmd(1) + flags(1) + reserve(20) + tail(2) */
-    uint8_t send_buf[26] = {0};
+    /* SPI 从机响应帧 (44B): head(2) + cmd(1) + flags(1) + reserve(38) + tail(2) */
+    uint8_t send_buf[44] = {0};
 
     while (1) {
         memset(send_buf, 0, sizeof(send_buf));
@@ -157,15 +166,15 @@ static void spi_slave_task(void *pvParameters)
         send_buf[1] = 0x55;  /* head high byte */
         send_buf[2] = pump_cmd;
         /* send_buf[3] = flags, 保留为 0 */
-        /* send_buf[4..23] = reserve[20], 保留为 0 */
+        /* send_buf[4..41] = reserve[38], 保留为 0 */
         /* tail = 0xAA55 (小端序: 低字节在前) */
-        send_buf[24] = 0x55;  /* tail low byte */
-        send_buf[25] = 0xAA;  /* tail high byte */
+        send_buf[42] = 0x55;  /* tail low byte */
+        send_buf[43] = 0xAA;  /* tail high byte */
 
         memset(&local_recv_frame, 0, sizeof(pump_frame_t));
 
         spi_slave_transaction_t trans = {
-            .length    = sizeof(pump_frame_t) * 8,  /* 26 × 8 = 208 bits */
+            .length    = sizeof(pump_frame_t) * 8,  /* 44 × 8 = 352 bits */
             .tx_buffer = send_buf,
             .rx_buffer = &local_recv_frame,
         };
@@ -243,7 +252,8 @@ static void mqtt_report_task(void *pvParameters)
             };
 
             ESP_LOGI(TAG, "[SPI Log] X:%d Y:%d Z:%d SQ:%lu Temp:%d Cur:%dmA V:%umV P:%umW "
-                     "AlarmR:0x%02X SnsFault:0x%02X PumpState:%d Fault:%s",
+                     "AlarmR:0x%02X SnsFault:0x%02X PumpState:%d Fault:%s "
+                     "Uptime:%lus VibAlarm:%u TempAlarm:%u",
                      tx_snapshot.acc_x, tx_snapshot.acc_y, tx_snapshot.acc_z,
                      (unsigned long)tx_snapshot.sq_sum,
                      tx_snapshot.temp, tx_snapshot.current_ma,
@@ -251,7 +261,9 @@ static void mqtt_report_task(void *pvParameters)
                      tx_snapshot.alarm_reason, tx_snapshot.sensor_fault,
                      tx_snapshot.pump_state,
                      (tx_snapshot.fault_type <= 5)
-                        ? fault_names[tx_snapshot.fault_type] : "unknown");
+                        ? fault_names[tx_snapshot.fault_type] : "unknown",
+                     (unsigned long)tx_snapshot.runtime_seconds,
+                     tx_snapshot.alarm_cnt_vib, tx_snapshot.alarm_cnt_temp);
 
             /* ── 设备运行状态判定 ── */
             const char *status_str;
@@ -263,6 +275,14 @@ static void mqtt_report_task(void *pvParameters)
                 status_str = "正常运行";
             } else {
                 status_str = "已停止";
+            }
+
+            /* ── 停机原因（含本地按钮停止） ── */
+            const char *stop_reason_str = "";
+            if (tx_snapshot.alarm_reason == ALARM_REASON_LOCAL) {
+                stop_reason_str = "本地按钮停止";
+            } else if (tx_snapshot.alarm_reason == 0 && !(tx_snapshot.pump_state & 0x7F)) {
+                stop_reason_str = "远程控制停止";
             }
 
             /* ── 传感器状态判定 ── */
@@ -293,14 +313,26 @@ static void mqtt_report_task(void *pvParameters)
                 "\"temp\":%d,\"cur_ma\":%d,\"voltage_mv\":%u,\"power_mw\":%u,"
                 "\"alarm_reason\":%u,\"sensor_fault\":%u,"
                 "\"fault_type\":%u,\"fault_name\":\"%s\","
-                "\"status\":\"%s\",\"sensor_status\":\"%s\",\"unit\":\"pump_01\"}",
+                "\"status\":\"%s\",\"sensor_status\":\"%s\","
+                "\"runtime_s\":%lu,"
+                "\"fc_imbalance\":%u,\"fc_misalign\":%u,\"fc_cavitation\":%u,"
+                "\"fc_dryrun\":%u,\"fc_bearing\":%u,"
+                "\"ac_vib\":%u,\"ac_temp\":%u,"
+                "\"stop_reason\":\"%s\","
+                "\"unit\":\"pump_01\"}",
                 tx_snapshot.acc_x, tx_snapshot.acc_y, tx_snapshot.acc_z,
                 (unsigned long)tx_snapshot.sq_sum,
                 tx_snapshot.temp, tx_snapshot.current_ma,
                 tx_snapshot.voltage_mv, tx_snapshot.power_mw,
                 tx_snapshot.alarm_reason, tx_snapshot.sensor_fault,
                 tx_snapshot.fault_type, fault_str,
-                status_str, sensor_str);
+                status_str, sensor_str,
+                (unsigned long)tx_snapshot.runtime_seconds,
+                tx_snapshot.fault_cnt_imbalance, tx_snapshot.fault_cnt_misalignment,
+                tx_snapshot.fault_cnt_cavitation, tx_snapshot.fault_cnt_dryrun,
+                tx_snapshot.fault_cnt_bearing,
+                tx_snapshot.alarm_cnt_vib, tx_snapshot.alarm_cnt_temp,
+                stop_reason_str);
 
             if (mqtt_client != NULL) {
                 esp_mqtt_client_publish(mqtt_client, MQTT_TOPIC_PUB, json_pub_buf, 0, 1, 0);
