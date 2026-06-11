@@ -241,6 +241,17 @@ static void display_refresh(void)
             lv_obj_set_style_bg_color(lv_scr_act(), lv_color_hex(0x006000), LV_PART_MAIN);
         }
     }
+
+    /* ── 运行时间更新（正常和报警模式下都显示） ── */
+    {
+        uint32_t s = d.runtime_seconds;
+        char rt_buf[32];
+        rt_snprintf(rt_buf, sizeof(rt_buf), ": %uh%um%us",
+                    (unsigned int)(s / 3600),
+                    (unsigned int)((s % 3600) / 60),
+                    (unsigned int)(s % 60));
+        lv_label_set_text(time1, rt_buf);
+    }
 }
 
 static void display_refresh_cb(lv_timer_t *timer)

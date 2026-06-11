@@ -28,6 +28,7 @@ struct pump_display_data {
     uint16_t voltage_mv;      /* 电压 mV */
     uint16_t power_mw;        /* 功率 mW */
     uint8_t  fault_type;      /* FFT 故障类型 (0=正常, 1=不平衡, 2=不对中, 3=汽蚀, 4=空转, 5=轴承) */
+    uint32_t runtime_seconds; /* 设备运行时间 (秒) */
 };
 
 void lv_port_disp_init(void);

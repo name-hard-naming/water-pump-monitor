@@ -249,6 +249,7 @@ static void spi_communicate(void)
     spi_sender_send_full(accel.x, accel.y, accel.z, sq,
                          temp_val, cur_ma_val, volt_mv_val, pow_mw_val,
                          alarm_reason, sensor_fault, pump_state, fault_type,
+                         rt_tick_get() / RT_TICK_PER_SECOND,
                          &recv_cmd);
     rt_mutex_release(&g_spi_mutex);
 
@@ -327,6 +328,9 @@ static void lcd_display_update(void)
         disp.power_mw   = (uint16_t)((power < 0 ? -power : power) * 1000 + 0.5f);
     }
     rt_mutex_release(&g_sensor_mutex);
+
+    /* 运行时间：sys tick 从 0 开始，除以 1000 即为秒数 */
+    disp.runtime_seconds = rt_tick_get() / RT_TICK_PER_SECOND;
 
     pump_display_update(&disp);
 }
