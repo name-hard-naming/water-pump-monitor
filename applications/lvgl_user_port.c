@@ -12,6 +12,7 @@
 #include "lvgl.h"
 #include "lcd_ili9341.h"
 #include "spi_sender.h"   /* ALARM_REASON_* / SENSOR_FAULT_* 常量 */
+#include "touch_ft6336.h" /* FT6336G 触摸驱动 */
 #include <rtthread.h>
 
 /****************************
@@ -41,9 +42,101 @@ void lv_port_disp_init(void)
     lv_disp_drv_register(&disp_drv);
 }
 
+/****************************
+ * 触摸输入驱动（FT6336G）
+ ****************************/
+
+#define TOUCH_X_MIN  0
+#define TOUCH_X_MAX  239
+#define TOUCH_Y_MIN  0
+#define TOUCH_Y_MAX  319
+
+/*
+ * Touch coordinate mapping (adjust to match your panel orientation).
+ * Set to 1 to enable each transformation.
+ */
+#define TOUCH_SWAP_XY   0   /* Swap X and Y axes */
+#define TOUCH_INVERT_X  0   /* Mirror X: raw_x → 239 - raw_x */
+#define TOUCH_INVERT_Y  0   /* Mirror Y: raw_y → 319 - raw_y */
+
+#define TOUCH_DEBUG      1   /* Set to 0 after verifying coordinates */
+
+static void touch_read_cb(lv_indev_drv_t *indev_drv, lv_indev_data_t *data)
+{
+    struct ft6336g_dev *touch = ft6336g_get_dev();
+    if (!touch) {
+        data->state = LV_INDEV_STATE_RELEASED;
+        return;
+    }
+
+    int count = ft6336g_read_touch(touch);
+    if (count > 0 && touch->points[0].event != 1) {  /* event 1 = lift up */
+
+        /* Read raw coordinates once */
+        uint16_t raw_x = touch->points[0].x;
+        uint16_t raw_y = touch->points[0].y;
+
+#if TOUCH_DEBUG
+        /* Debug: show raw -> mapped coordinates */
+        {
+            uint16_t dbg_x = raw_x;
+            uint16_t dbg_y = raw_y;
+#if TOUCH_SWAP_XY
+            { uint16_t t = dbg_x; dbg_x = dbg_y; dbg_y = t; }
+#endif
+#if TOUCH_INVERT_X
+            dbg_x = 239 - dbg_x;
+#endif
+#if TOUCH_INVERT_Y
+            dbg_y = 319 - dbg_y;
+#endif
+            rt_kprintf("[TOUCH] raw(%d,%d) -> lcd(%d,%d) evt=%d\n",
+                       raw_x, raw_y, dbg_x, dbg_y, touch->points[0].event);
+        }
+#endif
+
+        /* Apply coordinate transformations */
+#if TOUCH_SWAP_XY
+        {
+            uint16_t tmp = raw_x;
+            raw_x = raw_y;
+            raw_y = tmp;
+        }
+#endif
+#if TOUCH_INVERT_X
+        raw_x = 239 - raw_x;
+#endif
+#if TOUCH_INVERT_Y
+        raw_y = 319 - raw_y;
+#endif
+
+        /* Clamp to display area */
+        if (raw_x > 239) raw_x = 239;
+        if (raw_y > 319) raw_y = 319;
+
+        data->point.x = raw_x;
+        data->point.y = raw_y;
+        data->state   = LV_INDEV_STATE_PRESSED;
+    } else {
+        data->state = LV_INDEV_STATE_RELEASED;
+    }
+}
+
 void lv_port_indev_init(void)
 {
-    /* 无触摸屏 */
+    /* Initialize FT6336G touch controller */
+    if (ft6336g_init() != RT_EOK) {
+        rt_kprintf("[LVGL] WARNING: Touch init failed, UI will be display-only\n");
+        return;
+    }
+
+    static lv_indev_drv_t indev_drv;
+    lv_indev_drv_init(&indev_drv);
+    indev_drv.type    = LV_INDEV_TYPE_POINTER;
+    indev_drv.read_cb = touch_read_cb;
+    lv_indev_drv_register(&indev_drv);
+
+    rt_kprintf("[LVGL] Touch input initialized (FT6336G)\n");
 }
 
 /****************************

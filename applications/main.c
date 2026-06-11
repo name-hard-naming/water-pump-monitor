@@ -232,6 +232,12 @@ void lcd_request_start(void)
         g_sensor.grace            = 0;
         g_sensor.user_stop_request = 0;
         g_sensor.post_clear_tick  = rt_tick_get();
+        /*
+         * 重置 last_recv_cmd 以强制下次 SPI 的远程命令被识别为边沿变化。
+         * 否则若 ESP32 仍在发送相同的 cmd 值（如之前是 0x00=停止，
+         * 现在本地启动了但 ESP32 未变），边沿检测会丢失远程"开启"命令。
+         */
+        g_sensor.last_recv_cmd = 0xFF;
     }
     rt_mutex_release(&g_sensor_mutex);
     alarm_stop();   /* 关蜂鸣器+LED，接通继电器 */
@@ -254,6 +260,12 @@ void lcd_request_stop(void)
         should_start = 1;
     }
     g_sensor.alarm_reason = ALARM_REASON_LOCAL;
+    /*
+     * 重置 last_recv_cmd 以强制下次 SPI 的远程命令被识别为边沿变化。
+     * 否则若 ESP32 仍在发送相同的 cmd 值（如之前是 0x01=运行，
+     * 现在本地停止了但 ESP32 未变），边沿检测会丢失远程"停止"命令。
+     */
+    g_sensor.last_recv_cmd = 0xFF;
     rt_mutex_release(&g_sensor_mutex);
     if (should_start) {
         alarm_start();  /* 蜂鸣器+LED+断继电器 */

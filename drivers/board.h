@@ -99,6 +99,12 @@ extern "C"
 #define BSP_I2C2_SDA_PIN    GET_PIN(B, 11)
 #endif
 
+#define BSP_USING_I2C3
+#ifdef BSP_USING_I2C3
+#define BSP_I2C3_SCL_PIN    GET_PIN(D, 4)
+#define BSP_I2C3_SDA_PIN    GET_PIN(D, 5)
+#endif
+
 /*-------------------------- I2C CONFIG END --------------------------*/
 
 /*-------------------------- SPI CONFIG BEGIN --------------------------*/
