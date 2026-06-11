@@ -38,4 +38,8 @@ void lv_user_gui_init(void);
 /* 主线程调用：更新泵状态数据（线程安全） */
 void pump_display_update(struct pump_display_data *data);
 
+/* LCD 按钮回调：由 LVGL 按钮事件触发，主线程实现（main.c），操作 g_sensor */
+void lcd_request_start(void);
+void lcd_request_stop(void);
+
 #endif /* APPLICATIONS_LVGL_USER_PORT_H_ */

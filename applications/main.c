@@ -204,6 +204,52 @@ static void try_clear_alarm(void)
     }
 }
 
+/* ==================== LCD 按钮回调（LVGL 线程调用，操作 g_sensor） ==================== */
+
+/*
+ * LCD "开启" 按钮：解除报警，启动水泵。
+ * 与远程启动 (SPI cmd=0x01) 逻辑一致。
+ */
+void lcd_request_start(void)
+{
+    rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+    if (g_sensor.alarm_active) {
+        g_sensor.alarm_active     = 0;
+        g_sensor.alarm_reason     = 0;
+        g_sensor.sensor_fault     = 0;
+        g_sensor.restart_delay    = 0;
+        g_sensor.grace            = 0;
+        g_sensor.user_stop_request = 0;
+        g_sensor.post_clear_tick  = rt_tick_get();
+    }
+    rt_mutex_release(&g_sensor_mutex);
+    alarm_stop();   /* 关蜂鸣器+LED，接通继电器 */
+    rt_kprintf("[ALARM] LCD button: START pump\n");
+}
+
+/*
+ * LCD "关闭" 按钮：停止水泵，报警原因设为本地按钮停止。
+ * 设置 user_stop_request 防止自动重试（如空转重试循环）。
+ * 若当前已有报警则不重复触发硬件，但确保 user_stop_request=1。
+ */
+void lcd_request_stop(void)
+{
+    int should_start = 0;
+    rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+    g_sensor.user_stop_request = 1;
+    if (!g_sensor.alarm_active) {
+        g_sensor.alarm_active       = 1;
+        g_sensor.alarm_trigger_tick = rt_tick_get();
+        should_start = 1;
+    }
+    g_sensor.alarm_reason = ALARM_REASON_LOCAL;
+    rt_mutex_release(&g_sensor_mutex);
+    if (should_start) {
+        alarm_start();  /* 蜂鸣器+LED+断继电器 */
+    }
+    rt_kprintf("[ALARM] LCD button: STOP pump (local)\n");
+}
+
 /* ==================== SPI 通信（各传感器线程调用，SPI 互斥锁保护） ==================== */
 static void spi_communicate(void)
 {
