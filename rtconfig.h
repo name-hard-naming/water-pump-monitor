@@ -115,11 +115,6 @@
 #define ARCH_ARM
 #define ARCH_ARM_CORTEX_M
 #define ARCH_ARM_CORTEX_M4
-#define RT_USING_CMSIS
-#define SOC_SERIES_STM32F4
-#define STM32F407xx
-#define USE_HAL_DRIVER
-#define ARM_MATH_CM4
 
 /* RT-Thread Components */
 
@@ -286,7 +281,6 @@
 
 /* CMSIS: ARM Cortex-M Microcontroller Software Interface Standard */
 
-/* CMSIS-DSP package removed due to download failure; using local CMSIS instead */
 /* end of CMSIS: ARM Cortex-M Microcontroller Software Interface Standard */
 
 /* Micrium: Micrium software products porting for RT-Thread */
@@ -314,9 +308,6 @@
 #define PKG_USING_MPU6XXX_ACCE
 #define PKG_USING_MPU6XXX_GYRO
 #define PKG_USING_MPU6XXX_MAG
-#define PKG_USING_DS18B20
-#define PKG_USING_DS18B20_LATEST_VERSION
-/* #define PKG_USING_DS18B20_SAMPLE -- disabled for CMSIS-DSP build test */
 /* end of sensors drivers */
 
 /* touch drivers */
