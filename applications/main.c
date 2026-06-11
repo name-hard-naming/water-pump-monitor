@@ -567,6 +567,7 @@ static void vib_monitor_thread_entry(void *parameter)
  */
 static void ina219_monitor_thread_entry(void *parameter)
 {
+    int ina219_was_fault = 0;   /* 记录上一周期是否 I2C 故障，用于掉电后重新校准 */
     while (1)
     {
         feed_dog();
@@ -581,6 +582,7 @@ static void ina219_monitor_thread_entry(void *parameter)
 
         if (i2c_all_fail) {
             /* ── I2C 故障：立即重新初始化，不更新脏数据，跳过状态机 ── */
+            ina219_was_fault = 1;
             LOG_E("INA219 I2C failure — reinitializing");
             ina219_init(&g_ina219_dev, INA219_I2C_BUS_NAME, INA219_ADDR);
 
@@ -593,6 +595,37 @@ static void ina219_monitor_thread_entry(void *parameter)
             lcd_display_update();
             rt_thread_mdelay(INA_SAMPLE_PERIOD_MS);
             continue;
+        }
+
+        /* ── I2C 恢复后重新校准：芯片可能掉过电，CAL 寄存器已丢失 ── */
+        if (ina219_was_fault) {
+            rt_kprintf("INA219: I2C recovered — reprogramming calibration\n");
+            if (ina219_init(&g_ina219_dev, INA219_I2C_BUS_NAME, INA219_ADDR) == RT_EOK) {
+                ina219_was_fault = 0;
+                /* 重新读取，获取校准后正确的电流/功率值 */
+                voltage = ina219_get_bus_voltage(&g_ina219_dev);
+                current = ina219_get_current(&g_ina219_dev);
+                power   = ina219_get_power(&g_ina219_dev);
+                if (voltage < -0.5f || current < -0.5f || power < -0.5f) {
+                    LOG_E("INA219 read failed after reinit");
+                    rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+                    g_sensor.sensor_fault |= SENSOR_FAULT_INA219;
+                    rt_mutex_release(&g_sensor_mutex);
+                    spi_communicate();
+                    lcd_display_update();
+                    rt_thread_mdelay(INA_SAMPLE_PERIOD_MS);
+                    continue;
+                }
+            } else {
+                LOG_E("INA219 reinit failed after I2C recovery");
+                rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+                g_sensor.sensor_fault |= SENSOR_FAULT_INA219;
+                rt_mutex_release(&g_sensor_mutex);
+                spi_communicate();
+                lcd_display_update();
+                rt_thread_mdelay(INA_SAMPLE_PERIOD_MS);
+                continue;
+            }
         }
 
         /* ── 读取成功 → 清除 INA219 故障标志，正常更新数据 ── */
