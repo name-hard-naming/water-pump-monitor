@@ -37,7 +37,7 @@ int rt_hw_ds18b20_init(const char *name, struct rt_sensor_config *cfg);
  * 读取一次 DS18B20 温度值（阻塞调用，内部等待转换完成约 750ms）
  * 返回值单位: 0.1°C（例如 256 表示 25.6°C，-105 表示 -10.5°C）
  */
-int32_t ds18b20_read_temperature(void);
+//int32_t ds18b20_read_temperature(void);
 
 /*
  * DS18B20 重新初始化。

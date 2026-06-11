@@ -32,7 +32,7 @@
 
 /* ==================== 报警阈值宏定义 ==================== */
 #define VIB_ALARM_THRESHOLD     1200000    /* 振动加速度平方和 (x²+y²+z²)，超过触发 */
-#define TEMP_ALARM_THRESHOLD    250        /* 温度 0.1°C (250=25.0°C)，超过触发 */
+#define TEMP_ALARM_THRESHOLD    270        /* 温度 0.1°C (250=25.0°C)，超过触发 */
 #define CUR_ALARM_THRESHOLD     200        /* 电流 mA (200=0.200A)，低于或等于触发 */
 
 /* 温度传感器数据过滤（防止 OneWire 时序被抢占导致的毛刺） */
@@ -65,7 +65,7 @@
 #define RESTART_GRACE_CYCLES     4        /* 重启后冷却 2s（4 × 500ms）后判断 */
 #define VIB_SPI_LCD_INTERVAL     10       /* 振动线程每 10 次采样做一次 SPI+LCD（200ms） */
 #define ALARM_MIN_HOLD_TICKS     (RT_TICK_PER_SECOND * 1)       /* 报警强制持续 1s，防停泵后振动消失立即解警 */
-#define POST_CLEAR_GRACE_TICKS   (RT_TICK_PER_SECOND * 2 / 10)  /* 解警后 0.2s 内不触发空转，等电流爬升 */
+#define POST_CLEAR_GRACE_TICKS   (RT_TICK_PER_SECOND * 2 )  /* 解警后 2s 内不触发空转，等电流爬升并稳定 */
 
 /* ==================== 统一共享传感器数据（互斥锁保护） ==================== */
 static struct rt_mutex g_sensor_mutex;
@@ -142,12 +142,12 @@ static void trigger_alarm(void)
  * 临时重启水泵以测试空转是否恢复（仅操作硬件，不改变 alarm_active 状态）。
  * 用于空转重试循环：停泵 3s → 通电 → 冷却期内检测电流。
  */
-static void restart_pump_for_test(void)
-{
-    buzzer_stop();
-    rt_pin_write(ALARM_LED_PIN, PIN_HIGH);   /* 灭灯 */
-    rt_pin_write(ALARM_RELAY_PIN, PIN_HIGH);  /* 接通水泵（继电器高电平=吸合=通电） */
-}
+//static void restart_pump_for_test(void)
+//{
+//    buzzer_stop();
+//    rt_pin_write(ALARM_LED_PIN, PIN_HIGH);   /* 灭灯 */
+//    rt_pin_write(ALARM_RELAY_PIN, PIN_HIGH);  /* 接通水泵（继电器高电平=吸合=通电） */
+//}
 
 /*
  * 通用报警解除判定。
@@ -188,19 +188,19 @@ static void try_clear_alarm(void)
         rt_kprintf("[ALARM] All sensors normal — clearing alarm\n");
         alarm_stop();
 
-        /* 二次确认：alarm_stop() 期间可能有传感器产生了新报警，
-         * 此时若 alarm_active 仍为 0 但传感器标志已置位，立即重新触发 */
-        rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
-        int any_new = g_sensor.vib_alarm || g_sensor.temp_alarm || g_sensor.cur_alarm;
-        if (any_new && !g_sensor.alarm_active) {
-            g_sensor.alarm_active       = 1;
-            g_sensor.alarm_trigger_tick = rt_tick_get();
-            rt_mutex_release(&g_sensor_mutex);
-            rt_kprintf("[ALARM] New alarm during clear — re-triggering\n");
-            alarm_start();
-        } else {
-            rt_mutex_release(&g_sensor_mutex);
-        }
+//        /* 二次确认：alarm_stop() 期间可能有传感器产生了新报警，
+//         * 此时若 alarm_active 仍为 0 但传感器标志已置位，立即重新触发 */
+//        rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+//        int any_new = g_sensor.vib_alarm || g_sensor.temp_alarm || g_sensor.cur_alarm;
+//        if (any_new && !g_sensor.alarm_active) {
+//            g_sensor.alarm_active       = 1;
+//            g_sensor.alarm_trigger_tick = rt_tick_get();
+//            rt_mutex_release(&g_sensor_mutex);
+//            rt_kprintf("[ALARM] New alarm during clear — re-triggering\n");
+//            alarm_start();
+//        } else {
+//            rt_mutex_release(&g_sensor_mutex);
+//        }
     }
 }
 
@@ -278,7 +278,7 @@ static void spi_communicate(void)
                     g_sensor.sensor_fault     = 0;
                     g_sensor.restart_delay    = 0;
                     g_sensor.grace            = 0;
-                    g_sensor.post_clear_tick  = rt_tick_get();  /* 解警后 0.2s 保护 */
+                    g_sensor.post_clear_tick  = rt_tick_get();  /* 解警后 2s 保护 */
                 }
                 rt_mutex_release(&g_sensor_mutex);
             } else if (recv_cmd == 0x00) {
@@ -290,8 +290,9 @@ static void spi_communicate(void)
                     g_sensor.alarm_active       = 1;
                     g_sensor.alarm_trigger_tick = rt_tick_get();
                     rt_mutex_release(&g_sensor_mutex);
-                    rt_kprintf("[ALARM] >>> ALARM ON (remote stop) <<<\n");
-                    alarm_start();
+                    rt_kprintf("[ALARM] >>> remote stop <<<\n");
+                    rt_pin_write(ALARM_LED_PIN, PIN_LOW);
+                    rt_pin_write(ALARM_RELAY_PIN, PIN_LOW);
                 } else {
                     rt_mutex_release(&g_sensor_mutex);
                 }
@@ -361,9 +362,9 @@ static void vib_monitor_thread_entry(void *parameter)
     int fft_idx = 0;          /* 当前采集索引 */
 
     /* FFT 分析间隔：正常模式下 500 个周期 (500×20ms=10s) */
-    #define FFT_INTERVAL_CYCLES  500
+    #define FFT_INTERVAL_CYCLES  100
     /* I2C 连续失败退避阈值：超过此次数后加长延时避免死循环 */
-    #define I2C_FAIL_BACKOFF     10
+  //  #define I2C_FAIL_BACKOFF     10
 
     /* 初始化 CMSIS-DSP FFT 引擎（仅首次） */
     fft_analysis_init();
@@ -511,11 +512,12 @@ static void vib_monitor_thread_entry(void *parameter)
 
             /* 关键修复：连续失败超过阈值时加长延时，避免 I2C 反复
              * 重试死循环占满 CPU 导致看门狗复位 */
-            if (fail_count <= I2C_FAIL_BACKOFF) {
+//            if (fail_count ) {
                 LOG_E("MPU6050 read failed (cnt=%d) — reinitializing", fail_count);
-            } else if (fail_count == I2C_FAIL_BACKOFF + 1) {
-                LOG_E("MPU6050 read failed %d times — enabling backoff delay", fail_count);
-            }
+//            }
+//            else if (fail_count == I2C_FAIL_BACKOFF + 1) {
+//                LOG_E("MPU6050 read failed %d times — enabling backoff delay", fail_count);
+//            }
 
 
                   rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
@@ -724,7 +726,7 @@ static void ina219_monitor_thread_entry(void *parameter)
                 {
                     /* ── 状态 C：restart_delay==0 && grace==0 → 重启测试 ── */
                     rt_kprintf("[ALARM] Restarting pump for dry-run test...\n");
-                    restart_pump_for_test();
+                    alarm_stop();
 
                     rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
                     g_sensor.grace = RESTART_GRACE_CYCLES;
