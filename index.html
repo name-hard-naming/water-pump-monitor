@@ -580,7 +580,7 @@
             let tempC = (tempRaw / 10).toFixed(1);
             let tempEl = document.getElementById('tempDisplay');
             tempEl.textContent = tempC + ' °C';
-            tempEl.style.color = (tempRaw >= 250) ? '#ff4757' : '#e0e6ed';
+            tempEl.style.color = (tempRaw >= 270) ? '#ff4757' : '#e0e6ed';
 
             /* ── 电参数卡片 ── */
             document.getElementById('curVal').textContent = ((data.cur_ma ?? 0) / 1000).toFixed(3);
