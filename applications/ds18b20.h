@@ -14,9 +14,24 @@
 #include <rtthread.h>
 #include <rtdevice.h>
 #include <board.h>
+#include <rthw.h>
 
 /* DS18B20 数据引脚 (OneWire 总线) */
 #define DS18B20_PIN  GET_PIN(G, 8)
+
+#define CONNECT_SUCCESS  0
+#define CONNECT_FAILED   1
+
+struct ds18b20_device
+{
+    rt_base_t pin;
+    rt_mutex_t lock;
+};
+typedef struct ds18b20_device *ds18b20_device_t;
+
+uint8_t ds18b20_init(rt_base_t pin);
+int32_t ds18b20_get_temperature(rt_base_t pin);
+int rt_hw_ds18b20_init(const char *name, struct rt_sensor_config *cfg);
 
 /*
  * 读取一次 DS18B20 温度值（阻塞调用，内部等待转换完成约 750ms）
