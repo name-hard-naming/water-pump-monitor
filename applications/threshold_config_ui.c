@@ -5,7 +5,7 @@
  *
  * Change Logs:
  * Date           Author       Notes
- * 2026-06-12     34069        Threshold config UI for PUMP-1
+ * 2026-06-12     34069        Threshold config UI for PUMP-1 (v2)
  */
 
 #include "threshold_config_ui.h"
@@ -18,9 +18,9 @@ LV_FONT_DECLARE(my_font_chinese_16);
 
 /* ==================== 静态变量 ==================== */
 static lv_obj_t *g_page = NULL;
-static lv_obj_t *g_vib_ta = NULL;         /* 振动阈值文本框 */
-static lv_obj_t *g_cur_ta = NULL;         /* 电流阈值文本框 */
-static lv_obj_t *g_tmp_ta = NULL;         /* 温度阈值文本框 */
+static lv_obj_t *g_vib_ta = NULL;
+static lv_obj_t *g_cur_ta = NULL;
+static lv_obj_t *g_tmp_ta = NULL;
 static lv_obj_t *g_keyboard = NULL;
 static lv_obj_t *g_active_ta = NULL;
 static lv_obj_t *g_result_label = NULL;
@@ -49,7 +49,7 @@ static void do_submit(void)
     rt_kprintf("[THR-UI] do_submit: vib='%s' cur='%s' tmp='%s'\n",
                vib_str, cur_str, tmp_str);
 
-    /* ── 空值检查 ── */
+    /* 空值检查 */
     if (!vib_str || strlen(vib_str) == 0 ||
         !cur_str || strlen(cur_str) == 0 ||
         !tmp_str || strlen(tmp_str) == 0) {
@@ -59,21 +59,21 @@ static void do_submit(void)
         return;
     }
 
-    /* ── 解析振动阈值（整数，无单位） ── */
+    /* 解析振动阈值 (整数) */
     char *end;
     long vib_raw = strtol(vib_str, &end, 10);
     if (*end != '\0' || vib_raw < 100000 || vib_raw > 100000000) {
         rt_kprintf("[THR-UI] Invalid vib: '%s' -> %ld\n", vib_str, vib_raw);
-        lv_label_set_text(g_result_label, "振动阈值无效(100000~100000000)");
+        lv_label_set_text(g_result_label, "阈值无效");
         lv_obj_set_style_text_color(g_result_label, lv_color_hex(0xFFA500), 0);
         return;
     }
 
-    /* ── 解析电流阈值（浮点，单位 A → 转为 mA 整数） ── */
+    /* 解析电流阈值 (浮点 A -> mA) */
     float cur_f = (float)strtod(cur_str, &end);
     if (*end != '\0') {
         rt_kprintf("[THR-UI] Invalid cur: '%s'\n", cur_str);
-        lv_label_set_text(g_result_label, "电流阈值格式无效");
+        lv_label_set_text(g_result_label, "格式无效");
         lv_obj_set_style_text_color(g_result_label, lv_color_hex(0xFFA500), 0);
         return;
     }
@@ -81,16 +81,16 @@ static void do_submit(void)
     if (cur_ma < 1 || cur_ma > 10000) {
         rt_kprintf("[THR-UI] cur out of range: %f -> %d mA\n",
                    (double)cur_f, (int)cur_ma);
-        lv_label_set_text(g_result_label, "电流阈值范围0.001~10.000A");
+        lv_label_set_text(g_result_label, "超出范围");
         lv_obj_set_style_text_color(g_result_label, lv_color_hex(0xFFA500), 0);
         return;
     }
 
-    /* ── 解析温度阈值（浮点，单位 °C → 转为 0.1°C 整数） ── */
+    /* 解析温度阈值 (浮点 C -> 0.1C) */
     float tmp_f = (float)strtod(tmp_str, &end);
     if (*end != '\0') {
         rt_kprintf("[THR-UI] Invalid tmp: '%s'\n", tmp_str);
-        lv_label_set_text(g_result_label, "温度阈值格式无效");
+        lv_label_set_text(g_result_label, "格式无效");
         lv_obj_set_style_text_color(g_result_label, lv_color_hex(0xFFA500), 0);
         return;
     }
@@ -98,18 +98,17 @@ static void do_submit(void)
     if (tmp_dc < 0 || tmp_dc > 1250) {
         rt_kprintf("[THR-UI] tmp out of range: %f -> %ld\n",
                    (double)tmp_f, (long)tmp_dc);
-        lv_label_set_text(g_result_label, "温度阈值范围0.0~125.0C");
+        lv_label_set_text(g_result_label, "超出范围");
         lv_obj_set_style_text_color(g_result_label, lv_color_hex(0xFFA500), 0);
         return;
     }
 
-    /* ── 写入共享数据体 ── */
+    /* 写入共享数据体 */
     rt_kprintf("[THR-UI] Writing: vib=%lu cur=%d mA tmp=%ld (0.1C)\n",
                (unsigned long)vib_raw, (int)cur_ma, (long)tmp_dc);
     lcd_set_thresholds((uint32_t)vib_raw, cur_ma, tmp_dc);
 
-    /* 成功 */
-    lv_label_set_text(g_result_label, "阈值修改成功!");
+    lv_label_set_text(g_result_label, "修改成功");
     lv_obj_set_style_text_color(g_result_label, lv_color_hex(0x00FF00), 0);
     if (g_btn_ok) lv_obj_add_state(g_btn_ok, LV_STATE_DISABLED);
 }
@@ -149,7 +148,6 @@ void threshold_config_ui_show(void)
 {
     if (!g_page) return;
 
-    /* 读取当前阈值（来自共享数据体的最新值） */
     struct pump_display_data cur;
     memset(&cur, 0, sizeof(cur));
     pump_display_get_current(&cur);
@@ -168,7 +166,7 @@ void threshold_config_ui_show(void)
         lv_textarea_set_text(g_cur_ta, buf);
     }
 
-    /* 温度阈值 — 浮点 °C */
+    /* 温度阈值 — 浮点 C */
     {
         int32_t d = cur.temp_threshold;
         int sign = (d < 0) ? -1 : 1;
@@ -179,7 +177,6 @@ void threshold_config_ui_show(void)
         lv_textarea_set_text(g_tmp_ta, buf);
     }
 
-    /* 重置 UI 状态 */
     lv_label_set_text(g_result_label, "");
     if (g_btn_ok) lv_obj_clear_state(g_btn_ok, LV_STATE_DISABLED);
     lv_keyboard_set_textarea(g_keyboard, g_vib_ta);
@@ -199,9 +196,14 @@ void threshold_config_ui_hide(void)
     }
 }
 
+/*
+ * 输入行布局: 中文标签 + 英文后缀 + 文本框
+ * 三行紧凑布局, 数字键盘底部
+ */
+#define TA_H   26
+
 void threshold_config_ui_create(lv_obj_t *parent)
 {
-    /* ── 创建全屏页面容器（初始隐藏） ── */
     g_page = lv_obj_create(parent);
     lv_obj_set_size(g_page, 240, 320);
     lv_obj_align(g_page, LV_ALIGN_CENTER, 0, 0);
@@ -211,12 +213,14 @@ void threshold_config_ui_create(lv_obj_t *parent)
     lv_obj_add_flag(g_page, LV_OBJ_FLAG_HIDDEN);
     lv_obj_clear_flag(g_page, LV_OBJ_FLAG_SCROLLABLE);
 
-    /* ── 标题栏 ── */
-    lv_obj_t *title = lv_label_create(g_page);
-    lv_label_set_text(title, "修改报警阈值");
-    lv_obj_set_style_text_font(title, &my_font_chinese_16, 0);
-    lv_obj_set_style_text_color(title, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 5);
+    /* ── 标题 (纯中文) ── */
+    {
+        lv_obj_t *t = lv_label_create(g_page);
+        lv_label_set_text(t, "修改报警阈值");
+        lv_obj_set_style_text_font(t, &my_font_chinese_16, 0);
+        lv_obj_set_style_text_color(t, lv_color_hex(0xFFFFFF), 0);
+        lv_obj_align(t, LV_ALIGN_TOP_MID, 0, 5);
+    }
 
     /* 右上角关闭按钮 */
     lv_obj_t *close_btn = lv_btn_create(g_page);
@@ -224,64 +228,73 @@ void threshold_config_ui_create(lv_obj_t *parent)
     lv_obj_align(close_btn, LV_ALIGN_TOP_RIGHT, -5, 3);
     lv_obj_set_style_bg_color(close_btn, lv_color_hex(0x660000), LV_PART_MAIN);
     lv_obj_add_event_cb(close_btn, btn_cancel_event_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *close_label = lv_label_create(close_btn);
-    lv_label_set_text(close_label, "X");
-    lv_obj_set_style_text_font(close_label, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_color(close_label, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_center(close_label);
+    {
+        lv_obj_t *l = lv_label_create(close_btn);
+        lv_label_set_text(l, "X");
+        lv_obj_set_style_text_font(l, &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_color(l, lv_color_hex(0xFFFFFF), 0);
+        lv_obj_center(l);
+    }
 
-    /* ── 格式说明 ── */
-    lv_obj_t *hint = lv_label_create(g_page);
-    lv_label_set_text(hint, "输入后点击确定即可生效");
-    lv_obj_set_style_text_font(hint, &my_font_chinese_16, 0);
-    lv_obj_set_style_text_color(hint, lv_color_hex(0xAAAAAA), 0);
-    lv_obj_align(hint, LV_ALIGN_TOP_MID, 0, 28);
+    /* ── 格式说明 (纯中文) ── */
+    {
+        lv_obj_t *h = lv_label_create(g_page);
+        lv_label_set_text(h, "输入后点击确定即可生效");
+        lv_obj_set_style_text_font(h, &my_font_chinese_16, 0);
+        lv_obj_set_style_text_color(h, lv_color_hex(0xAAAAAA), 0);
+        lv_obj_align(h, LV_ALIGN_TOP_MID, 0, 28);
+    }
 
-    /* ── 确定 + 取消按钮 ── */
+    /* ── 确定 + 取消按钮 (纯中文) ── */
     g_btn_ok = lv_btn_create(g_page);
     lv_obj_set_size(g_btn_ok, 50, 28);
     lv_obj_align(g_btn_ok, LV_ALIGN_TOP_LEFT, 12, 50);
     lv_obj_set_style_bg_color(g_btn_ok, lv_color_hex(0x006600), LV_PART_MAIN);
     lv_obj_add_event_cb(g_btn_ok, btn_ok_event_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *ok_label = lv_label_create(g_btn_ok);
-    lv_label_set_text(ok_label, "确定");
-    lv_obj_set_style_text_font(ok_label, &my_font_chinese_16, 0);
-    lv_obj_set_style_text_color(ok_label, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_center(ok_label);
+    {
+        lv_obj_t *l = lv_label_create(g_btn_ok);
+        lv_label_set_text(l, "确定");
+        lv_obj_set_style_text_font(l, &my_font_chinese_16, 0);
+        lv_obj_set_style_text_color(l, lv_color_hex(0xFFFFFF), 0);
+        lv_obj_center(l);
+    }
 
     lv_obj_t *btn_cancel = lv_btn_create(g_page);
     lv_obj_set_size(btn_cancel, 50, 28);
     lv_obj_align(btn_cancel, LV_ALIGN_TOP_LEFT, 72, 50);
     lv_obj_set_style_bg_color(btn_cancel, lv_color_hex(0x660000), LV_PART_MAIN);
     lv_obj_add_event_cb(btn_cancel, btn_cancel_event_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *cancel_label = lv_label_create(btn_cancel);
-    lv_label_set_text(cancel_label, "取消");
-    lv_obj_set_style_text_font(cancel_label, &my_font_chinese_16, 0);
-    lv_obj_set_style_text_color(cancel_label, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_center(cancel_label);
+    {
+        lv_obj_t *l = lv_label_create(btn_cancel);
+        lv_label_set_text(l, "取消");
+        lv_obj_set_style_text_font(l, &my_font_chinese_16, 0);
+        lv_obj_set_style_text_color(l, lv_color_hex(0xFFFFFF), 0);
+        lv_obj_center(l);
+    }
 
-    /* ── 结果提示标签 ── */
+    /* ── 结果提示 (纯中文) ── */
     g_result_label = lv_label_create(g_page);
     lv_label_set_text(g_result_label, "");
     lv_obj_set_style_text_font(g_result_label, &my_font_chinese_16, 0);
     lv_obj_align(g_result_label, LV_ALIGN_TOP_MID, 0, 86);
 
     /*
-     * 三行输入紧凑布局：label/ta 成对，每行 6px 间距
-     * 振动: label y=100, ta y=116, h=26 → bottom 142
-     * 电流: label y=148, ta y=164, h=26 → bottom 190
-     * 温度: label y=196, ta y=212, h=26 → bottom 238
-     * 键盘: bottom, h=65 → top=255, gap 238→255 = 17px
+     * 三行输入: 100/116, 148/164, 196/212, 键盘 bottom h=65
      */
-    #define TA_H   26
-    #define ROW_GAP 6
+    /* ── 振动阈值行: "振动阈值" + ":" ── */
+    {
+        lv_obj_t *cn = lv_label_create(g_page);
+        lv_label_set_text(cn, "振动阈值");
+        lv_obj_set_style_text_font(cn, &my_font_chinese_16, 0);
+        lv_obj_set_style_text_color(cn, lv_color_hex(0xFFFFFF), 0);
+        lv_obj_align(cn, LV_ALIGN_TOP_LEFT, 5, 100);
 
-    /* ── 振动阈值行 ── */
-    lv_obj_t *vib_label = lv_label_create(g_page);
-    lv_label_set_text(vib_label, "振动阈值:");
-    lv_obj_set_style_text_font(vib_label, &my_font_chinese_16, 0);
-    lv_obj_set_style_text_color(vib_label, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_align(vib_label, LV_ALIGN_TOP_LEFT, 5, 100);
+        lv_obj_t *col = lv_label_create(g_page);
+        lv_label_set_text(col, ":");
+        lv_obj_set_style_text_font(col, &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_color(col, lv_color_hex(0xFFFFFF), 0);
+        lv_obj_align_to(col, cn, LV_ALIGN_OUT_RIGHT_MID, 1, 0);
+    }
 
     g_vib_ta = lv_textarea_create(g_page);
     lv_textarea_set_one_line(g_vib_ta, true);
@@ -295,12 +308,20 @@ void threshold_config_ui_create(lv_obj_t *parent)
     lv_obj_set_style_text_color(g_vib_ta, lv_color_hex(0xFFFFFF), 0);
     lv_obj_add_event_cb(g_vib_ta, ta_focus_cb, LV_EVENT_FOCUSED, NULL);
 
-    /* ── 电流阈值行 ── */
-    lv_obj_t *cur_label = lv_label_create(g_page);
-    lv_label_set_text(cur_label, "电流阈值(A):");
-    lv_obj_set_style_text_font(cur_label, &my_font_chinese_16, 0);
-    lv_obj_set_style_text_color(cur_label, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_align(cur_label, LV_ALIGN_TOP_LEFT, 5, 148);
+    /* ── 电流阈值行: "电流阈值" + "(A):" ── */
+    {
+        lv_obj_t *cn = lv_label_create(g_page);
+        lv_label_set_text(cn, "电流阈值");
+        lv_obj_set_style_text_font(cn, &my_font_chinese_16, 0);
+        lv_obj_set_style_text_color(cn, lv_color_hex(0xFFFFFF), 0);
+        lv_obj_align(cn, LV_ALIGN_TOP_LEFT, 5, 148);
+
+        lv_obj_t *unit = lv_label_create(g_page);
+        lv_label_set_text(unit, "(A):");
+        lv_obj_set_style_text_font(unit, &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_color(unit, lv_color_hex(0xFFFFFF), 0);
+        lv_obj_align_to(unit, cn, LV_ALIGN_OUT_RIGHT_MID, 2, 0);
+    }
 
     g_cur_ta = lv_textarea_create(g_page);
     lv_textarea_set_one_line(g_cur_ta, true);
@@ -314,12 +335,20 @@ void threshold_config_ui_create(lv_obj_t *parent)
     lv_obj_set_style_text_color(g_cur_ta, lv_color_hex(0xFFFFFF), 0);
     lv_obj_add_event_cb(g_cur_ta, ta_focus_cb, LV_EVENT_FOCUSED, NULL);
 
-    /* ── 温度阈值行 ── */
-    lv_obj_t *tmp_label = lv_label_create(g_page);
-    lv_label_set_text(tmp_label, "温度阈值(C):");
-    lv_obj_set_style_text_font(tmp_label, &my_font_chinese_16, 0);
-    lv_obj_set_style_text_color(tmp_label, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_align(tmp_label, LV_ALIGN_TOP_LEFT, 5, 196);
+    /* ── 温度阈值行: "温度阈值" + "(C):" ── */
+    {
+        lv_obj_t *cn = lv_label_create(g_page);
+        lv_label_set_text(cn, "温度阈值");
+        lv_obj_set_style_text_font(cn, &my_font_chinese_16, 0);
+        lv_obj_set_style_text_color(cn, lv_color_hex(0xFFFFFF), 0);
+        lv_obj_align(cn, LV_ALIGN_TOP_LEFT, 5, 196);
+
+        lv_obj_t *unit = lv_label_create(g_page);
+        lv_label_set_text(unit, "(C):");
+        lv_obj_set_style_text_font(unit, &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_color(unit, lv_color_hex(0xFFFFFF), 0);
+        lv_obj_align_to(unit, cn, LV_ALIGN_OUT_RIGHT_MID, 2, 0);
+    }
 
     g_tmp_ta = lv_textarea_create(g_page);
     lv_textarea_set_one_line(g_tmp_ta, true);
@@ -333,20 +362,15 @@ void threshold_config_ui_create(lv_obj_t *parent)
     lv_obj_set_style_text_color(g_tmp_ta, lv_color_hex(0xFFFFFF), 0);
     lv_obj_add_event_cb(g_tmp_ta, ta_focus_cb, LV_EVENT_FOCUSED, NULL);
 
-    #undef TA_H
-    #undef ROW_GAP
-
-    /* ── LVGL 数字键盘（仅数字 + '.' + '-' + 退格，紧凑 3 行） ── */
+    /* ── 数字键盘 (仅数字, 3行紧凑) ── */
     g_keyboard = lv_keyboard_create(g_page);
     lv_obj_set_size(g_keyboard, 240, 65);
     lv_obj_align(g_keyboard, LV_ALIGN_BOTTOM_MID, 0, 0);
     lv_keyboard_set_mode(g_keyboard, LV_KEYBOARD_MODE_NUMBER);
     lv_keyboard_set_textarea(g_keyboard, g_vib_ta);
     g_active_ta = g_vib_ta;
-
     lv_obj_add_event_cb(g_keyboard, kb_ready_cb, LV_EVENT_ALL, NULL);
 
-    /* 隐藏键盘自带的内部文本区 */
     {
         lv_obj_t *kb_internal_ta = lv_obj_get_child(g_keyboard, 0);
         if (kb_internal_ta) {
@@ -354,7 +378,6 @@ void threshold_config_ui_create(lv_obj_t *parent)
         }
     }
 
-    /* 提升触摸响应优先级 */
     lv_obj_move_foreground(g_btn_ok);
     lv_obj_move_foreground(btn_cancel);
     lv_obj_move_foreground(close_btn);
