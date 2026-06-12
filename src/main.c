@@ -31,6 +31,8 @@
 #define MQTT_BROKER_URL     "mqtt://broker.emqx.io:1883"
 #define MQTT_TOPIC_PUB      "/pump/status"
 #define MQTT_TOPIC_CTRL     "/pump/control"
+#define MQTT_TOPIC_THRESHOLD "/pump/threshold"      /* 网页端 → 阈值修改 */
+#define MQTT_TOPIC_WIFICFG   "/pump/wificonfig"     /* 网页端 → WiFi 配置 */
 
 /* ====== SPI 从机配置宏 ====== */
 #define SPI_SLAVE_HOST      SPI2_HOST
@@ -75,6 +77,9 @@ static EventGroupHandle_t s_wifi_event_group;
 #define FRAME_HEAD_SENSOR       0xAA55   /* 传感器数据帧 */
 #define FRAME_HEAD_WIFI_CONFIG  0xA55A   /* WiFi 配置帧 */
 
+/* ==================== 从机→主控 子命令码 ==================== */
+#define CMD_THRESHOLD_UPDATE   0x20   /* 网页端阈值更新 */
+
 /* ==================== WiFi 配置响应命令 ==================== */
 #define CMD_WIFI_OK         0x10
 #define CMD_WIFI_FAIL       0x11
@@ -88,7 +93,7 @@ static EventGroupHandle_t s_wifi_event_group;
 #define NVS_KEY_BACK_PASS   "back_pass"
 #define NVS_KEY_CFG_VER     "cfg_ver"
 
-/* ==================== 定长二进制帧结构体 (44 字节 packed) ==================== */
+/* ==================== 定长二进制帧结构体 (55 字节 packed) ==================== */
 typedef struct __attribute__((packed)) {
     uint16_t head;          /* 0xAA55 */
     int16_t  acc_x;
@@ -111,23 +116,27 @@ typedef struct __attribute__((packed)) {
     uint16_t fault_cnt_bearing;      /* 轴承故障次数 */
     uint16_t alarm_cnt_vib;          /* 异常振动报警次数 */
     uint16_t alarm_cnt_temp;         /* 温度过高报警次数 */
+    uint32_t vib_threshold;          /* 振动阈值 (加速度平方和) */
+    int16_t  cur_threshold;          /* 电流阈值 (mA) */
+    int32_t  temp_threshold;         /* 温度阈值 (0.1°C) */
+    uint8_t  threshold_modified;     /* 1=阈值已被用户修改 */
     uint16_t tail;          /* 0x55AA */
-} pump_frame_t;  /* 44 字节 */
+} pump_frame_t;  /* 55 字节 */
 
-/* WiFi 配置帧（与主控端 wifi_config_frame_t 内存布局一致，44 字节） */
+/* WiFi 配置帧（与主控端 wifi_config_frame_t 内存布局一致，55 字节） */
 typedef struct __attribute__((packed)) {
     uint16_t head;          /* 0xA55A */
     uint8_t  total_len;     /* SSID + '\0' + Password 总长度 */
     uint8_t  seq;           /* 0xFF = 单帧, 0x00..0xFE = 分包序号 */
-    uint8_t  payload[38];   /* SSID\0Password */
+    uint8_t  payload[49];   /* SSID\0Password */
     uint16_t tail;          /* 0x5AA5 */
-} wifi_config_frame_t;  /* 44 字节 */
+} wifi_config_frame_t;  /* 55 字节 */
 
-/* SPI 接收联合体（同一 44 字节缓冲区，按帧类型解释） */
+/* SPI 接收联合体（同一 55 字节缓冲区，按帧类型解释） */
 typedef union {
     pump_frame_t        sensor;
     wifi_config_frame_t wifi_cfg;
-    uint8_t             raw[44];
+    uint8_t             raw[55];
 } spi_recv_union_t;
 
 /* ==================== 全局变量 ==================== */
@@ -157,6 +166,14 @@ static char        g_back_ssid[33]        = {0};    /* 备份旧 SSID */
 static char        g_back_pass[33]        = {0};    /* 备份旧密码 */
 static SemaphoreHandle_t g_wifi_cfg_mutex = NULL;   /* 保护 WiFi 配置数据 */
 static bool        g_wifi_got_ip_flag     = false;  /* IP 获取标志（由事件回调设置） */
+
+/* 网页端阈值更新相关 */
+static bool        g_threshold_pending    = false;  /* 有待发送给主控的阈值更新 */
+static uint32_t    g_web_vib_threshold    = 0;      /* 网页端设定的振动阈值 */
+static int16_t     g_web_cur_threshold    = 0;      /* 网页端设定的电流阈值 (mA) */
+static int32_t     g_web_temp_threshold   = 0;      /* 网页端设定的温度阈值 (0.1°C) */
+static int         g_threshold_retries    = 0;      /* 阈值重发计数 */
+#define THRESHOLD_RETRY_MAX    10                   /* 最多重发 10 次 */
 
 /* ==================== 前向声明 ==================== */
 static void process_wifi_config(void);
@@ -371,21 +388,117 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
             const char *online_msg = "{\"device\":\"esp32s3_pump_co\",\"status\":\"online\"}";
             esp_mqtt_client_publish(mqtt_client, MQTT_TOPIC_PUB, online_msg, 0, 1, 0);
             esp_mqtt_client_subscribe(mqtt_client, MQTT_TOPIC_CTRL, 0);
+            esp_mqtt_client_subscribe(mqtt_client, MQTT_TOPIC_THRESHOLD, 0);
+            esp_mqtt_client_subscribe(mqtt_client, MQTT_TOPIC_WIFICFG, 0);
             break;
         }
         case MQTT_EVENT_DATA: {
             char topic[64] = {0};
-            char data[32] = {0};
+            char data[256] = {0};
             snprintf(topic, sizeof(topic), "%.*s", event->topic_len, event->topic);
             snprintf(data, sizeof(data), "%.*s", event->data_len, event->data);
             ESP_LOGI(TAG, "MQTT CMD received: topic=%s, data=%s", topic, data);
 
-            if (strstr(data, "\"start\"")) {
-                pump_cmd = 1;
-                ESP_LOGI(TAG, "Pump CMD -> START");
-            } else if (strstr(data, "\"stop\"")) {
-                pump_cmd = 0;
-                ESP_LOGI(TAG, "Pump CMD -> STOP");
+            /* ── 水泵控制命令 (/pump/control) ── */
+            if (strstr(topic, "control")) {
+                if (strstr(data, "\"start\"")) {
+                    pump_cmd = 1;
+                    ESP_LOGI(TAG, "Pump CMD -> START");
+                } else if (strstr(data, "\"stop\"")) {
+                    pump_cmd = 0;
+                    ESP_LOGI(TAG, "Pump CMD -> STOP");
+                }
+            }
+            /* ── 阈值修改 (/pump/threshold) ── */
+            else if (strstr(topic, "threshold")) {
+                /* 解析 JSON: {"vib_threshold":1200000,"cur_threshold":200,"temp_threshold":270} */
+                /* 电流单位 mA，温度单位 0.1°C，振动为原始平方和 */
+                uint32_t vib = 0;
+                int16_t cur = 0;
+                int32_t tmp = 0;
+                bool parsed = false;
+
+                /* 简单 JSON 解析（避免引入 cJSON 依赖） */
+                char *p;
+                p = strstr(data, "\"vib_threshold\"");
+                if (p) {
+                    p = strchr(p, ':');
+                    if (p) vib = (uint32_t)strtoul(p + 1, NULL, 10);
+                    parsed = true;
+                }
+                p = strstr(data, "\"cur_threshold\"");
+                if (p) {
+                    p = strchr(p, ':');
+                    if (p) cur = (int16_t)strtol(p + 1, NULL, 10);
+                    parsed = true;
+                }
+                p = strstr(data, "\"temp_threshold\"");
+                if (p) {
+                    p = strchr(p, ':');
+                    if (p) tmp = (int32_t)strtol(p + 1, NULL, 10);
+                    parsed = true;
+                }
+
+                if (parsed) {
+                    if (xSemaphoreTake(g_wifi_cfg_mutex, portMAX_DELAY) == pdTRUE) {
+                        g_web_vib_threshold  = vib;
+                        g_web_cur_threshold  = cur;
+                        g_web_temp_threshold = tmp;
+                        g_threshold_pending  = true;
+                        g_threshold_retries  = THRESHOLD_RETRY_MAX;
+                        xSemaphoreGive(g_wifi_cfg_mutex);
+                    }
+                    ESP_LOGI(TAG, "Threshold update from web: vib=%lu cur=%d tmp=%ld",
+                             (unsigned long)vib, (int)cur, (long)tmp);
+                }
+            }
+            /* ── WiFi 配置 (/pump/wificonfig) ── */
+            else if (strstr(topic, "wificonfig")) {
+                /* 解析 JSON: {"ssid":"MyWiFi","password":"MyPassword"} */
+                char ssid[33] = {0};
+                char pass[33] = {0};
+
+                char *p = strstr(data, "\"ssid\"");
+                if (p) {
+                    p = strchr(p, '"');  /* skip "ssid" */
+                    if (p) p = strchr(p + 1, '"');  /* opening quote */
+                    if (p) {
+                        char *q = strchr(p + 1, '"');  /* closing quote */
+                        if (q) {
+                            int len = q - p - 1;
+                            if (len > 32) len = 32;
+                            memcpy(ssid, p + 1, len);
+                            ssid[len] = '\0';
+                        }
+                    }
+                }
+                p = strstr(data, "\"password\"");
+                if (p) {
+                    p = strchr(p, '"');
+                    if (p) p = strchr(p + 1, '"');
+                    if (p) {
+                        char *q = strchr(p + 1, '"');
+                        if (q) {
+                            int len = q - p - 1;
+                            if (len > 32) len = 32;
+                            memcpy(pass, p + 1, len);
+                            pass[len] = '\0';
+                        }
+                    }
+                }
+
+                if (ssid[0] != '\0') {
+                    ESP_LOGI(TAG, "WiFi config from web: SSID='%s'", ssid);
+                    if (xSemaphoreTake(g_wifi_cfg_mutex, portMAX_DELAY) == pdTRUE) {
+                        strncpy(g_new_ssid, ssid, sizeof(g_new_ssid) - 1);
+                        strncpy(g_new_pass, pass, sizeof(g_new_pass) - 1);
+                        g_wifi_config_pending = true;
+                        g_wifi_config_result = 0;
+                        xSemaphoreGive(g_wifi_cfg_mutex);
+                    }
+                } else {
+                    ESP_LOGW(TAG, "WiFi config from web: SSID empty, ignored");
+                }
             }
             break;
         }
@@ -411,12 +524,13 @@ static void mqtt_app_start(void)
 /* ==================== 任务 1：SPI 硬件接收 + 回传命令 ==================== */
 static void spi_slave_task(void *pvParameters)
 {
-    ESP_LOGI(TAG, "[SPI Task] Started on Core %d, frame_size=%u bytes (expected 44)",
+    ESP_LOGI(TAG, "[SPI Task] Started on Core %d, frame_size=%u bytes (expected 55)",
              xPortGetCoreID(), (unsigned)sizeof(pump_frame_t));
 
     spi_recv_union_t local_recv;
-    /* SPI 从机响应帧 (44B): head(2) + cmd(1) + flags(1) + reserve(38) + tail(2) */
-    uint8_t send_buf[44] = {0};
+    /* SPI 从机响应帧 (55B): head(2) + cmd(1) + sub_cmd(1) + vib_thr(4) + cur_thr(2)
+     *                      + temp_thr(4) + reserve(39) + tail(2) */
+    uint8_t send_buf[55] = {0};
 
     while (1) {
         memset(send_buf, 0, sizeof(send_buf));
@@ -424,11 +538,47 @@ static void spi_slave_task(void *pvParameters)
         send_buf[0] = 0xAA;  /* head low byte */
         send_buf[1] = 0x55;  /* head high byte */
         send_buf[2] = pump_cmd;
-        /* send_buf[3] = flags, 保留为 0 */
-        /* send_buf[4..41] = reserve[38], 保留为 0 */
-        /* tail = 0xAA55 (小端序: 低字节在前) */
-        send_buf[42] = 0x55;  /* tail low byte */
-        send_buf[43] = 0xAA;  /* tail high byte */
+        /* send_buf[3] = sub_cmd, 默认为 0 */
+
+        /* 检查是否有网页端阈值更新需要发送给主控 */
+        {
+            bool has_threshold = false;
+            uint32_t vib_thr = 0;
+            int16_t  cur_thr = 0;
+            int32_t  tmp_thr = 0;
+            if (xSemaphoreTake(g_wifi_cfg_mutex, 0) == pdTRUE) {
+                if (g_threshold_pending) {
+                    has_threshold = true;
+                    vib_thr = g_web_vib_threshold;
+                    cur_thr = g_web_cur_threshold;
+                    tmp_thr = g_web_temp_threshold;
+                    g_threshold_retries--;
+                    if (g_threshold_retries <= 0) {
+                        g_threshold_pending = false;
+                        ESP_LOGI(TAG, "[Thr] Retries exhausted, cleared");
+                    }
+                }
+                xSemaphoreGive(g_wifi_cfg_mutex);
+            }
+            if (has_threshold) {
+                send_buf[3] = CMD_THRESHOLD_UPDATE;  /* sub_cmd = 0x20 */
+                /* vib_threshold (uint32_t LE) at offset 4..7 */
+                send_buf[4] = (uint8_t)(vib_thr & 0xFF);
+                send_buf[5] = (uint8_t)((vib_thr >> 8) & 0xFF);
+                send_buf[6] = (uint8_t)((vib_thr >> 16) & 0xFF);
+                send_buf[7] = (uint8_t)((vib_thr >> 24) & 0xFF);
+                /* cur_threshold (int16_t LE) at offset 8..9 */
+                send_buf[8] = (uint8_t)(cur_thr & 0xFF);
+                send_buf[9] = (uint8_t)((cur_thr >> 8) & 0xFF);
+                /* temp_threshold (int32_t LE) at offset 10..13 */
+                send_buf[10] = (uint8_t)(tmp_thr & 0xFF);
+                send_buf[11] = (uint8_t)((tmp_thr >> 8) & 0xFF);
+                send_buf[12] = (uint8_t)((tmp_thr >> 16) & 0xFF);
+                send_buf[13] = (uint8_t)((tmp_thr >> 24) & 0xFF);
+                ESP_LOGI(TAG, "[Thr] Sending update to master: vib=%lu cur=%d tmp=%ld (retries_left=%d)",
+                         (unsigned long)vib_thr, (int)cur_thr, (long)tmp_thr, g_threshold_retries);
+            }
+        }
 
         /* 检查是否有 WiFi 结果需要发送给主控 */
         {
@@ -450,6 +600,10 @@ static void spi_slave_task(void *pvParameters)
                 send_buf[2] = wifi_res;
             }
         }
+
+        /* tail = 0xAA55 (小端序: 低字节在前) at offset 53..54 */
+        send_buf[53] = 0x55;  /* tail low byte */
+        send_buf[54] = 0xAA;  /* tail high byte */
 
         memset(&local_recv, 0, sizeof(local_recv));
 
@@ -486,7 +640,7 @@ static void spi_slave_task(void *pvParameters)
                     char pass[33] = {0};
                     int null_pos = -1;
 
-                    for (int i = 0; i < 38 && i < wifi->total_len; i++) {
+                    for (int i = 0; i < 49 && i < wifi->total_len; i++) {
                         if (wifi->payload[i] == 0) { null_pos = i; break; }
                     }
 
@@ -579,7 +733,7 @@ static void mqtt_report_task(void *pvParameters)
 {
     ESP_LOGI(TAG, "[MQTT Task] Started on Core %d", xPortGetCoreID());
     pump_frame_t tx_snapshot;
-    char json_pub_buf[512];  /* 扩展以容纳新字段 */
+    char json_pub_buf[640];  /* 扩展以容纳阈值字段 */
     TickType_t last_offline_heartbeat = 0;
 
     while (1) {
@@ -670,7 +824,7 @@ static void mqtt_report_task(void *pvParameters)
                                     ? fault_names[tx_snapshot.fault_type]
                                     : "unknown";
 
-            /* ── 构建扩展 JSON ── */
+            /* ── 构建扩展 JSON（含阈值字段，网页端可直接显示和修改） ── */
             snprintf(json_pub_buf, sizeof(json_pub_buf),
                 "{\"acc_x\":%d,\"acc_y\":%d,\"acc_z\":%d,\"sq_sum\":%lu,"
                 "\"temp\":%d,\"cur_ma\":%d,\"voltage_mv\":%u,\"power_mw\":%u,"
@@ -682,6 +836,8 @@ static void mqtt_report_task(void *pvParameters)
                 "\"fc_dryrun\":%u,\"fc_bearing\":%u,"
                 "\"ac_vib\":%u,\"ac_temp\":%u,"
                 "\"stop_reason\":\"%s\","
+                "\"vib_threshold\":%lu,\"cur_threshold\":%d,\"temp_threshold\":%ld,"
+                "\"threshold_modified\":%u,"
                 "\"unit\":\"pump_01\"}",
                 tx_snapshot.acc_x, tx_snapshot.acc_y, tx_snapshot.acc_z,
                 (unsigned long)tx_snapshot.sq_sum,
@@ -695,7 +851,11 @@ static void mqtt_report_task(void *pvParameters)
                 tx_snapshot.fault_cnt_cavitation, tx_snapshot.fault_cnt_dryrun,
                 tx_snapshot.fault_cnt_bearing,
                 tx_snapshot.alarm_cnt_vib, tx_snapshot.alarm_cnt_temp,
-                stop_reason_str);
+                stop_reason_str,
+                (unsigned long)tx_snapshot.vib_threshold,
+                (int)tx_snapshot.cur_threshold,
+                (long)tx_snapshot.temp_threshold,
+                (unsigned int)tx_snapshot.threshold_modified);
 
             if (mqtt_client != NULL) {
                 esp_mqtt_client_publish(mqtt_client, MQTT_TOPIC_PUB, json_pub_buf, 0, 1, 0);
@@ -752,7 +912,7 @@ static void spi_slave_init(void)
         .sclk_io_num = SPI_SLAVE_SCLK,
         .quadwp_io_num = -1,
         .quadhd_io_num = -1,
-        .max_transfer_sz = sizeof(pump_frame_t),
+        .max_transfer_sz = sizeof(pump_frame_t),  /* 55 bytes */
         .flags = 0,
     };
     spi_slave_interface_config_t slave_cfg = {
