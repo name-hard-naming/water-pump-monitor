@@ -64,6 +64,27 @@ typedef struct __attribute__((packed))
     uint16_t tail;          /* 0xAA55            — 偏移 42 */
 } slave_ctrl_frame_t;       /* 总计 44 字节 */
 
+/* ==================== WiFi 配置帧 (44 字节, packed) ==================== */
+/*
+ * 主控端通过 SPI 发送 WiFi 配置到联网端。
+ * 帧头使用 0xA55A 与传感器数据帧 (0xAA55) 区分。
+ * 载荷格式：SSID\0Password，存储在 payload[0..37] 中。
+ */
+typedef struct __attribute__((packed))
+{
+    uint16_t head;          /* 0xA55A                      — 偏移 0 */
+    uint8_t  total_len;     /* SSID + '\0' + Password 总长  — 偏移 2 */
+    uint8_t  seq;           /* 0xFF=单帧, 0x00..0xFE=分包序号 — 偏移 3 */
+    uint8_t  payload[38];   /* SSID\0Password               — 偏移 4 */
+    uint16_t tail;          /* 0x5AA5                      — 偏移 42 */
+} wifi_config_frame_t;      /* 总计 44 字节 */
+
+/* ==================== WiFi 配置结果码 ==================== */
+#define WIFI_RESULT_OK         0x10   /* WiFi 连接成功 */
+#define WIFI_RESULT_AUTH_FAIL  0x11   /* WiFi 名或密码错误 / 连接超时 */
+#define WIFI_RESULT_BAD_FORMAT 0x12   /* 输入格式错误 */
+#define WIFI_RESULT_NONE       0x00   /* 无待处理的 WiFi 结果 */
+
 /* ==================== API 函数 ==================== */
 int spi_sender_init(void);
 
@@ -96,5 +117,30 @@ void spi_sender_send_full(int16_t ax, int16_t ay, int16_t az,
                           uint16_t fc_bearing,
                           uint16_t ac_vib, uint16_t ac_temp,
                           uint8_t *recv_cmd);
+
+/**
+ * @brief  通过 SPI 发送 WiFi 配置帧到联网端，并接收即时响应
+ *
+ * WiFi 配置帧使用 head=0xA55A 与传感器帧 (0xAA55) 区分。
+ * 联网端收到后会在当前 SPI 响应中返回确认（但实际 WiFi 连接结果
+ * 会在后续 SPI 通信的 cmd 字节中返回 0x10/0x11/0x12）。
+ *
+ * @param  ssid      WiFi 名称 (null-terminated, 最长 32 字符)
+ * @param  password  WiFi 密码 (null-terminated, 最长 32 字符)
+ * @return RT_EOK=帧已成功发送, -RT_ERROR=SPI 传输失败, -RT_EINVAL=参数格式错误
+ */
+int spi_sender_send_wifi_config(const char *ssid, const char *password);
+
+/**
+ * @brief 检查 SPI 响应中的 cmd 是否为 WiFi 配置结果
+ * @param  cmd  SPI 从机响应的 cmd 字节
+ * @return WIFI_RESULT_OK/WIFI_RESULT_AUTH_FAIL/WIFI_RESULT_BAD_FORMAT,
+ *         或 WIFI_RESULT_NONE(0x00) 表示不是 WiFi 结果
+ */
+static inline uint8_t spi_sender_check_wifi_result(uint8_t cmd)
+{
+    if (cmd >= 0x10 && cmd <= 0x12) return cmd;
+    return WIFI_RESULT_NONE;
+}
 
 #endif /* __SPI_SENDER_H__ */

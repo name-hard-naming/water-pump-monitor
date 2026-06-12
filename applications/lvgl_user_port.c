@@ -11,8 +11,9 @@
 #include "lv_conf.h"
 #include "lvgl.h"
 #include "lcd_ili9341.h"
-#include "spi_sender.h"   /* ALARM_REASON_* / SENSOR_FAULT_* 常量 */
-#include "touch_ft6336.h" /* FT6336G 触摸驱动 */
+#include "spi_sender.h"     /* ALARM_REASON_* / SENSOR_FAULT_* 常量 */
+#include "touch_ft6336.h"   /* FT6336G 触摸驱动 */
+#include "wifi_config_ui.h" /* WiFi 配置页面 */
 #include <rtthread.h>
 
 /****************************
@@ -424,6 +425,13 @@ static void btn_stop_handler(lv_event_t *e)
     lcd_request_stop();
 }
 
+static void btn_wifi_handler(lv_event_t *e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    if (code != LV_EVENT_CLICKED) return;
+    wifi_config_ui_show();
+}
+
 void lv_user_gui_init(void)
 {
     g_disp_mutex = rt_mutex_create("pump_disp", RT_IPC_FLAG_FIFO);
@@ -618,8 +626,23 @@ void lv_user_gui_init(void)
         lv_label_set_text(lbl_stop, "关闭");
         lv_obj_set_style_text_font(lbl_stop, &my_font_chinese_16, 0);
         lv_obj_center(lbl_stop);
+
+        /* WiFi 按钮 — 屏幕右下角，蓝色 */
+        lv_obj_t *btn_wifi = lv_btn_create(lv_scr_act());
+        lv_obj_set_size(btn_wifi, 52, 28);
+        lv_obj_align(btn_wifi, LV_ALIGN_BOTTOM_RIGHT, -5, -5);
+        lv_obj_set_style_bg_color(btn_wifi, lv_color_hex(0x0044AA), LV_STATE_DEFAULT);
+        lv_obj_add_event_cb(btn_wifi, btn_wifi_handler, LV_EVENT_CLICKED, NULL);
+        lv_obj_t *lbl_wifi = lv_label_create(btn_wifi);
+        lv_label_set_text(lbl_wifi, "WiFi");
+        lv_obj_set_style_text_font(lbl_wifi, &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_color(lbl_wifi, lv_color_hex(0xFFFFFF), 0);
+        lv_obj_center(lbl_wifi);
     }
 
     /* 500ms 刷新 */
     lv_timer_create(display_refresh_cb, 500, NULL);
+
+    /* WiFi 配置页面（初始隐藏） */
+    wifi_config_ui_create(lv_scr_act());
 }

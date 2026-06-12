@@ -25,6 +25,7 @@
 #include "lvgl_user_port.h"
 #include "watchdog_app.h"
 #include "fft_analysis.h"
+#include "wifi_config_ui.h"
 
 #define DBG_TAG "main"
 #define DBG_LVL DBG_LOG
@@ -324,47 +325,56 @@ static void spi_communicate(void)
 
     /* ── 处理从机远程控制命令（边沿检测：仅在命令变化时响应） ── */
     if (recv_cmd != 0xFF) {
-        uint8_t last;
-        rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
-        last = g_sensor.last_recv_cmd;
-        rt_mutex_release(&g_sensor_mutex);
-
-        if (recv_cmd != last) {
+        /* 检查是否为 WiFi 配置结果 (0x10/0x11/0x12) */
+        uint8_t wifi_result = spi_sender_check_wifi_result(recv_cmd);
+        if (wifi_result != WIFI_RESULT_NONE) {
+            rt_kprintf("[SPI] WiFi config result received: 0x%02X\n", wifi_result);
+            wifi_config_ui_notify_result(wifi_result);
+        }
+        /* 仅处理泵控制命令 (0x00/0x01) */
+        else if (recv_cmd == 0x00 || recv_cmd == 0x01) {
+            uint8_t last;
             rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
-            g_sensor.last_recv_cmd = recv_cmd;
+            last = g_sensor.last_recv_cmd;
             rt_mutex_release(&g_sensor_mutex);
 
-            if (recv_cmd == 0x01) {
-                LOG_D("Remote cmd: START PUMP (edge detected)");
+            if (recv_cmd != last) {
                 rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
-                g_sensor.user_stop_request = 0;
-                if (g_sensor.alarm_active) {
-                    rt_mutex_release(&g_sensor_mutex);
-                    rt_kprintf("[ALARM] Remote start — clearing alarm\n");
-                    alarm_stop();
-                    rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
-                    g_sensor.alarm_active     = 0;
-                    g_sensor.alarm_reason     = 0;
-                    g_sensor.sensor_fault     = 0;
-                    g_sensor.restart_delay    = 0;
-                    g_sensor.grace            = 0;
-                    g_sensor.post_clear_tick  = rt_tick_get();  /* 解警后 2s 保护 */
-                }
+                g_sensor.last_recv_cmd = recv_cmd;
                 rt_mutex_release(&g_sensor_mutex);
-            } else if (recv_cmd == 0x00) {
-                LOG_D("Remote cmd: STOP PUMP (edge detected)");
-                rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
-                g_sensor.user_stop_request = 1;
-                if (!g_sensor.alarm_active) {
-                    g_sensor.alarm_reason       = 0;  /* 远程停止无传感器原因 */
-                    g_sensor.alarm_active       = 1;
-                    g_sensor.alarm_trigger_tick = rt_tick_get();
+
+                if (recv_cmd == 0x01) {
+                    LOG_D("Remote cmd: START PUMP (edge detected)");
+                    rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+                    g_sensor.user_stop_request = 0;
+                    if (g_sensor.alarm_active) {
+                        rt_mutex_release(&g_sensor_mutex);
+                        rt_kprintf("[ALARM] Remote start — clearing alarm\n");
+                        alarm_stop();
+                        rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+                        g_sensor.alarm_active     = 0;
+                        g_sensor.alarm_reason     = 0;
+                        g_sensor.sensor_fault     = 0;
+                        g_sensor.restart_delay    = 0;
+                        g_sensor.grace            = 0;
+                        g_sensor.post_clear_tick  = rt_tick_get();  /* 解警后 2s 保护 */
+                    }
                     rt_mutex_release(&g_sensor_mutex);
-                    rt_kprintf("[ALARM] >>> remote stop <<<\n");
-                    rt_pin_write(ALARM_LED_PIN, PIN_LOW);
-                    rt_pin_write(ALARM_RELAY_PIN, PIN_LOW);
-                } else {
-                    rt_mutex_release(&g_sensor_mutex);
+                } else if (recv_cmd == 0x00) {
+                    LOG_D("Remote cmd: STOP PUMP (edge detected)");
+                    rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+                    g_sensor.user_stop_request = 1;
+                    if (!g_sensor.alarm_active) {
+                        g_sensor.alarm_reason       = 0;  /* 远程停止无传感器原因 */
+                        g_sensor.alarm_active       = 1;
+                        g_sensor.alarm_trigger_tick = rt_tick_get();
+                        rt_mutex_release(&g_sensor_mutex);
+                        rt_kprintf("[ALARM] >>> remote stop <<<\n");
+                        rt_pin_write(ALARM_LED_PIN, PIN_LOW);
+                        rt_pin_write(ALARM_RELAY_PIN, PIN_LOW);
+                    } else {
+                        rt_mutex_release(&g_sensor_mutex);
+                    }
                 }
             }
         }

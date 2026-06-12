@@ -26,6 +26,7 @@
 #define SPI_CS_PIN          GET_PIN(A, 4)       /* 片选引脚 PA4 */
 
 static struct rt_spi_device *spi_dev = RT_NULL;  /* 指向挂载好的 SPI 设备 */
+static struct rt_mutex g_spi_mutex_internal;        /* SPI 内部互斥锁 */
 
 /**
  * @brief 初始化 SPI 设备（主模式），并挂载到指定总线
@@ -70,6 +71,12 @@ int spi_sender_init(void)
     LOG_I("SPI sender ready: bus=%s, device=%s, CS=PA4, mode=0, 2MHz, frame=%uB (44B expected)",
           SPI_BUS_NAME, SPI_DEVICE_NAME, (unsigned)sizeof(pump_frame_t));
 
+    /* 初始化 SPI 内部互斥锁 */
+    if (rt_mutex_init(&g_spi_mutex_internal, "spi_inner", RT_IPC_FLAG_FIFO) != RT_EOK) {
+        LOG_E("Failed to init SPI internal mutex");
+        return -RT_ERROR;
+    }
+
     return RT_EOK;
 }
 
@@ -86,6 +93,8 @@ static int send_frame(pump_frame_t *frame, slave_ctrl_frame_t *recv)
         return -RT_ERROR;
     }
 
+    rt_mutex_take(&g_spi_mutex_internal, RT_WAITING_FOREVER);
+
     rt_pin_write(SPI_CS_PIN, PIN_LOW);
     rt_hw_us_delay(50);  /* CS 建立时间 50μs（原 20μs），给从机更多准备时间 */
 
@@ -97,6 +106,8 @@ static int send_frame(pump_frame_t *frame, slave_ctrl_frame_t *recv)
 
     rt_hw_us_delay(50);  /* CS 保持时间 50μs（原 20μs），确保从机完成处理 */
     rt_pin_write(SPI_CS_PIN, PIN_HIGH);
+
+    rt_mutex_release(&g_spi_mutex_internal);
 
     if (ret == sizeof(pump_frame_t)) {
         return RT_EOK;
@@ -165,7 +176,7 @@ void spi_sender_send_full(int16_t ax, int16_t ay, int16_t az,
 
     /* ── 验证接收帧完整性 ── */
     if (recv.head == 0x55AA && recv.tail == 0xAA55) {
-        *recv_cmd = recv.cmd;    /* 0x01=启动, 0x00=停止 */
+        *recv_cmd = recv.cmd;    /* 0x01=启动, 0x00=停止, 或 0x10/0x11/0x12=WiFi结果 */
         LOG_D("Slave response: cmd=0x%02X", recv.cmd);
     } else {
         if (recv.head != 0x55AA)
@@ -174,4 +185,96 @@ void spi_sender_send_full(int16_t ax, int16_t ay, int16_t az,
             LOG_W("SPI recv tail error: 0x%04X (expected 0xAA55)", recv.tail);
         *recv_cmd = 0xFF;
     }
+}
+
+/**
+ * @brief 通过 SPI 发送 WiFi 配置帧到联网端
+ *
+ * 帧格式 (44 字节):
+ *   head(0xA55A) | total_len(1B) | seq(0xFF) | payload(38B) | tail(0x5AA5)
+ *
+ * 联网端收到后立即在当前 SPI 响应中返回确认 (cmd=0x10 表示已收到)，
+ * 实际的 WiFi 连接结果将在后续 SPI 通信中通过 cmd=0x10/0x11/0x12 返回。
+ *
+ * @return RT_EOK=发送成功, -RT_EINVAL=参数错误, -RT_ERROR=SPI 失败
+ */
+int spi_sender_send_wifi_config(const char *ssid, const char *password)
+{
+    if (spi_dev == RT_NULL) {
+        LOG_E("SPI not initialized");
+        return -RT_ERROR;
+    }
+
+    if (!ssid || !password) {
+        LOG_E("NULL ssid or password");
+        return -RT_EINVAL;
+    }
+
+    int ssid_len = (int)strlen(ssid);
+    int pwd_len  = (int)strlen(password);
+
+    if (ssid_len < 1 || ssid_len > 32) {
+        LOG_E("SSID length %d out of range (1-32)", ssid_len);
+        return -RT_EINVAL;
+    }
+    if (pwd_len < 0 || pwd_len > 32) {
+        LOG_E("Password length %d out of range (0-32)", pwd_len);
+        return -RT_EINVAL;
+    }
+
+    int total = ssid_len + 1 + pwd_len;  /* SSID + '\0' + Password */
+    if (total > 38) {
+        LOG_E("Total payload %d exceeds 38 bytes", total);
+        return -RT_EINVAL;
+    }
+
+    /* ── 构建 WiFi 配置帧 ── */
+    wifi_config_frame_t frame;
+    memset(&frame, 0, sizeof(frame));
+
+    frame.head      = 0xA55A;
+    frame.total_len = (uint8_t)total;
+    frame.seq       = 0xFF;  /* 单帧，不分包 */
+
+    int off = 0;
+    memcpy(frame.payload + off, ssid, ssid_len); off += ssid_len;
+    frame.payload[off++] = '\0';
+    memcpy(frame.payload + off, password, pwd_len); off += pwd_len;
+    /* 剩余 payload 已由 memset 清零 */
+    frame.tail = 0x5AA5;
+
+    LOG_I("WiFi config frame: SSID='%s' (%d), PWD len=%d, total=%d",
+          ssid, ssid_len, pwd_len, total);
+
+    /* ── 全双工 SPI 传输 ── */
+    slave_ctrl_frame_t recv;
+    memset(&recv, 0, sizeof(recv));
+
+    rt_mutex_take(&g_spi_mutex_internal, RT_WAITING_FOREVER);
+
+    rt_pin_write(SPI_CS_PIN, PIN_LOW);
+    rt_hw_us_delay(50);
+
+    rt_ssize_t ret = rt_spi_transfer(spi_dev, &frame, &recv, sizeof(wifi_config_frame_t));
+
+    rt_hw_us_delay(50);
+    rt_pin_write(SPI_CS_PIN, PIN_HIGH);
+
+    rt_mutex_release(&g_spi_mutex_internal);
+
+    if (ret != sizeof(wifi_config_frame_t)) {
+        LOG_E("WiFi config SPI transfer failed: expected %u, got %d",
+              (unsigned)sizeof(wifi_config_frame_t), (int)ret);
+        return -RT_ERROR;
+    }
+
+    /* ── 验证响应 ── */
+    if (recv.head == 0x55AA && recv.tail == 0xAA55) {
+        LOG_I("WiFi config frame sent — slave response cmd=0x%02X", recv.cmd);
+    } else {
+        LOG_W("WiFi config frame sent but slave response bad: head=0x%04X tail=0x%04X",
+              recv.head, recv.tail);
+    }
+
+    return RT_EOK;
 }
