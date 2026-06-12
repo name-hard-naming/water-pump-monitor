@@ -205,7 +205,7 @@ void threshold_config_ui_create(lv_obj_t *parent)
     g_page = lv_obj_create(parent);
     lv_obj_set_size(g_page, 240, 320);
     lv_obj_align(g_page, LV_ALIGN_CENTER, 0, 0);
-    lv_obj_set_style_bg_color(g_page, lv_color_hex(0x1A1A2E), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(g_page, lv_color_hex(0x3A3A5C), LV_PART_MAIN);
     lv_obj_set_style_border_width(g_page, 0, LV_PART_MAIN);
     lv_obj_set_style_pad_all(g_page, 0, LV_PART_MAIN);
     lv_obj_add_flag(g_page, LV_OBJ_FLAG_HIDDEN);
@@ -291,7 +291,7 @@ void threshold_config_ui_create(lv_obj_t *parent)
     lv_obj_set_height(g_vib_ta, TA_H);
     lv_obj_align(g_vib_ta, LV_ALIGN_TOP_MID, 0, 116);
     lv_obj_set_style_text_font(g_vib_ta, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_bg_color(g_vib_ta, lv_color_hex(0x2A2A3E), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(g_vib_ta, lv_color_hex(0x1A1A3E), LV_PART_MAIN);
     lv_obj_set_style_text_color(g_vib_ta, lv_color_hex(0xFFFFFF), 0);
     lv_obj_add_event_cb(g_vib_ta, ta_focus_cb, LV_EVENT_FOCUSED, NULL);
 
@@ -310,7 +310,7 @@ void threshold_config_ui_create(lv_obj_t *parent)
     lv_obj_set_height(g_cur_ta, TA_H);
     lv_obj_align(g_cur_ta, LV_ALIGN_TOP_MID, 0, 164);
     lv_obj_set_style_text_font(g_cur_ta, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_bg_color(g_cur_ta, lv_color_hex(0x2A2A3E), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(g_cur_ta, lv_color_hex(0x1A1A3E), LV_PART_MAIN);
     lv_obj_set_style_text_color(g_cur_ta, lv_color_hex(0xFFFFFF), 0);
     lv_obj_add_event_cb(g_cur_ta, ta_focus_cb, LV_EVENT_FOCUSED, NULL);
 
@@ -329,7 +329,7 @@ void threshold_config_ui_create(lv_obj_t *parent)
     lv_obj_set_height(g_tmp_ta, TA_H);
     lv_obj_align(g_tmp_ta, LV_ALIGN_TOP_MID, 0, 212);
     lv_obj_set_style_text_font(g_tmp_ta, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_bg_color(g_tmp_ta, lv_color_hex(0x2A2A3E), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(g_tmp_ta, lv_color_hex(0x1A1A3E), LV_PART_MAIN);
     lv_obj_set_style_text_color(g_tmp_ta, lv_color_hex(0xFFFFFF), 0);
     lv_obj_add_event_cb(g_tmp_ta, ta_focus_cb, LV_EVENT_FOCUSED, NULL);
 

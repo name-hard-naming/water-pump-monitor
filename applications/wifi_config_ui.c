@@ -270,7 +270,7 @@ void wifi_config_ui_create(lv_obj_t *parent)
     g_page = lv_obj_create(parent);
     lv_obj_set_size(g_page, 240, 320);
     lv_obj_align(g_page, LV_ALIGN_CENTER, 0, 0);
-    lv_obj_set_style_bg_color(g_page, lv_color_hex(0x1A1A2E), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(g_page, lv_color_hex(0x3A3A5C), LV_PART_MAIN);
     lv_obj_set_style_border_width(g_page, 0, LV_PART_MAIN);
     lv_obj_set_style_pad_all(g_page, 0, LV_PART_MAIN);
     lv_obj_add_flag(g_page, LV_OBJ_FLAG_HIDDEN);
@@ -347,7 +347,7 @@ void wifi_config_ui_create(lv_obj_t *parent)
     lv_obj_set_height(g_ssid_ta, 34);
     lv_obj_align(g_ssid_ta, LV_ALIGN_TOP_MID, 0, 128);
     lv_obj_set_style_text_font(g_ssid_ta, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_bg_color(g_ssid_ta, lv_color_hex(0x2A2A3E), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(g_ssid_ta, lv_color_hex(0x1A1A3E), LV_PART_MAIN);
     lv_obj_set_style_text_color(g_ssid_ta, lv_color_hex(0xFFFFFF), 0);
     lv_obj_add_event_cb(g_ssid_ta, ta_focus_cb, LV_EVENT_FOCUSED, NULL);
 
@@ -367,7 +367,7 @@ void wifi_config_ui_create(lv_obj_t *parent)
     lv_obj_set_height(g_pwd_ta, 34);
     lv_obj_align(g_pwd_ta, LV_ALIGN_TOP_MID, 0, 190);
     lv_obj_set_style_text_font(g_pwd_ta, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_bg_color(g_pwd_ta, lv_color_hex(0x2A2A3E), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(g_pwd_ta, lv_color_hex(0x1A1A3E), LV_PART_MAIN);
     lv_obj_set_style_text_color(g_pwd_ta, lv_color_hex(0xFFFFFF), 0);
     lv_obj_add_event_cb(g_pwd_ta, ta_focus_cb, LV_EVENT_FOCUSED, NULL);
 
