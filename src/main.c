@@ -1,14 +1,14 @@
-
-
 /**
  * @file    main.c
  * @brief   ESP32-S3 水泵预测性维护项目
  *          异步双任务 + 远程控制 + 状态反馈 + 主控离线检测 + 无限WiFi重连
+ *          + LCD 触摸 WiFi 修改（主控端通过 SPI 发送新凭据）
  */
 
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
+#include <stdbool.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/event_groups.h"
@@ -33,16 +33,20 @@
 #define MQTT_TOPIC_CTRL     "/pump/control"
 
 /* ====== SPI 从机配置宏 ====== */
-#define SPI_SLAVE_HOST      SPI2_HOST       
-#define SPI_SLAVE_MOSI      11              
-#define SPI_SLAVE_MISO      13              
-#define SPI_SLAVE_SCLK      12              
-#define SPI_SLAVE_CS        10              
+#define SPI_SLAVE_HOST      SPI2_HOST
+#define SPI_SLAVE_MOSI      11
+#define SPI_SLAVE_MISO      13
+#define SPI_SLAVE_SCLK      12
+#define SPI_SLAVE_CS        10
 
 /* 主控离线判定阈值（单位：毫秒） */
 #define MAIN_CTRL_TIMEOUT_MS    5000    // 5 秒无 SPI 数据认为主控离线
 /* 主控离线心跳发送间隔（单位：毫秒） */
 #define OFFLINE_HEARTBEAT_MS    1000    // 每秒发一次
+
+/* WiFi 配置超时（单位：毫秒） */
+#define WIFI_CONFIG_TIMEOUT_MS  15000
+#define WIFI_CONFIG_MAX_ATTEMPTS   2
 
 static const char *TAG = "PUMP_NET";
 static EventGroupHandle_t s_wifi_event_group;
@@ -61,6 +65,22 @@ static EventGroupHandle_t s_wifi_event_group;
 #define SENSOR_FAULT_DS18B20  0x02
 #define SENSOR_FAULT_INA219   0x04
 
+/* ==================== 帧类型 magic number ==================== */
+#define FRAME_HEAD_SENSOR       0xAA55   /* 传感器数据帧 */
+#define FRAME_HEAD_WIFI_CONFIG  0xA55A   /* WiFi 配置帧 */
+
+/* ==================== WiFi 配置响应命令 ==================== */
+#define CMD_WIFI_OK         0x10
+#define CMD_WIFI_FAIL       0x11
+#define CMD_WIFI_BADFMT     0x12
+
+/* NVS 存储 key */
+#define NVS_NAMESPACE       "wifi_cfg"
+#define NVS_KEY_SSID        "ssid"
+#define NVS_KEY_PASS        "pass"
+#define NVS_KEY_BACK_SSID   "back_ssid"
+#define NVS_KEY_BACK_PASS   "back_pass"
+
 /* ==================== 定长二进制帧结构体 (44 字节 packed) ==================== */
 typedef struct __attribute__((packed)) {
     uint16_t head;          /* 0xAA55 */
@@ -75,7 +95,7 @@ typedef struct __attribute__((packed)) {
     uint8_t  alarm_reason;  /* 位标志 */
     uint8_t  sensor_fault;  /* 位标志 */
     uint8_t  pump_state;    /* bit7=复位通知 */
-    uint8_t  fault_type;    /* FFT诊断故障类型 (0=正常,1=不平衡,2=不对中,3=汽蚀,4=空转,5=轴承故障) */
+    uint8_t  fault_type;    /* FFT诊断故障类型 */
     uint32_t runtime_seconds;      /* 设备运行时间 (秒) */
     uint16_t fault_cnt_imbalance;    /* 不平衡次数 */
     uint16_t fault_cnt_misalignment; /* 不对中次数 */
@@ -86,6 +106,22 @@ typedef struct __attribute__((packed)) {
     uint16_t alarm_cnt_temp;         /* 温度过高报警次数 */
     uint16_t tail;          /* 0x55AA */
 } pump_frame_t;  /* 44 字节 */
+
+/* WiFi 配置帧（与主控端 wifi_config_frame_t 内存布局一致，44 字节） */
+typedef struct __attribute__((packed)) {
+    uint16_t head;          /* 0xA55A */
+    uint8_t  total_len;     /* SSID + '\0' + Password 总长度 */
+    uint8_t  seq;           /* 0xFF = 单帧, 0x00..0xFE = 分包序号 */
+    uint8_t  payload[38];   /* SSID\0Password */
+    uint16_t tail;          /* 0x5AA5 */
+} wifi_config_frame_t;  /* 44 字节 */
+
+/* SPI 接收联合体（同一 44 字节缓冲区，按帧类型解释） */
+typedef union {
+    pump_frame_t        sensor;
+    wifi_config_frame_t wifi_cfg;
+    uint8_t             raw[44];
+} spi_recv_union_t;
 
 /* ==================== 全局变量 ==================== */
 static int s_retry_num = 0;                 // 仅用于日志，不再限制重连次数
@@ -101,6 +137,216 @@ static esp_mqtt_client_handle_t mqtt_client = NULL;
 static TickType_t g_last_spi_tick = 0;      // 最后一次收到 SPI 数据的 tick
 static bool g_main_ctrl_online = false;     // 主控是否在线
 static SemaphoreHandle_t g_spi_tick_mutex = NULL;  // 保护 g_last_spi_tick 和 g_main_ctrl_online
+
+/* WiFi 配置相关 */
+static bool        g_wifi_config_pending  = false;  /* 有待处理的 WiFi 配置 */
+static bool        g_wifi_configuring     = false;  /* 配置进行中（阻止事件回调插队重连） */
+static uint8_t     g_wifi_config_result   = 0;      /* 0=未就绪, 0x10=成功, 0x11=失败, 0x12=格式错误 */
+static char        g_new_ssid[33]         = {0};    /* 新 WiFi SSID（最多 32 字符） */
+static char        g_new_pass[33]         = {0};    /* 新 WiFi 密码（最多 32 字符） */
+static char        g_back_ssid[33]        = {0};    /* 备份旧 SSID */
+static char        g_back_pass[33]        = {0};    /* 备份旧密码 */
+static SemaphoreHandle_t g_wifi_cfg_mutex = NULL;   /* 保护 WiFi 配置数据 */
+static bool        g_wifi_got_ip_flag     = false;  /* IP 获取标志（由事件回调设置） */
+
+/* ==================== 前向声明 ==================== */
+static void process_wifi_config(void);
+
+/* ==================== WiFi 凭据 NVS 读写 ==================== */
+
+static void nvs_save_wifi(const char *ssid, const char *pass)
+{
+    nvs_handle_t handle;
+    if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &handle) == ESP_OK) {
+        nvs_set_str(handle, NVS_KEY_SSID, ssid);
+        nvs_set_str(handle, NVS_KEY_PASS, pass);
+        nvs_commit(handle);
+        nvs_close(handle);
+        ESP_LOGI(TAG, "WiFi saved to NVS: SSID=%s", ssid);
+    }
+}
+
+static esp_err_t nvs_load_wifi(char *ssid_out, size_t ssid_len,
+                                char *pass_out, size_t pass_len)
+{
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READONLY, &handle);
+    if (err != ESP_OK) return err;
+
+    size_t len = ssid_len;
+    err = nvs_get_str(handle, NVS_KEY_SSID, ssid_out, &len);
+    if (err != ESP_OK) { nvs_close(handle); return err; }
+
+    len = pass_len;
+    err = nvs_get_str(handle, NVS_KEY_PASS, pass_out, &len);
+    nvs_close(handle);
+    return err;
+}
+
+static void nvs_save_backup_wifi(const char *ssid, const char *pass)
+{
+    nvs_handle_t handle;
+    if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &handle) == ESP_OK) {
+        nvs_set_str(handle, NVS_KEY_BACK_SSID, ssid);
+        nvs_set_str(handle, NVS_KEY_BACK_PASS, pass);
+        nvs_commit(handle);
+        nvs_close(handle);
+    }
+}
+
+static esp_err_t nvs_load_backup_wifi(char *ssid_out, size_t ssid_len,
+                                       char *pass_out, size_t pass_len)
+{
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READONLY, &handle);
+    if (err != ESP_OK) return err;
+
+    size_t len = ssid_len;
+    err = nvs_get_str(handle, NVS_KEY_BACK_SSID, ssid_out, &len);
+    if (err != ESP_OK) { nvs_close(handle); return err; }
+
+    len = pass_len;
+    err = nvs_get_str(handle, NVS_KEY_BACK_PASS, pass_out, &len);
+    nvs_close(handle);
+    return err;
+}
+
+/* ==================== 字符校验 ==================== */
+
+/**
+ * @brief 检查字符串是否仅包含可打印 ASCII 字符（0x20-0x7E）
+ */
+static bool validate_ascii_printable(const char *str, int max_len)
+{
+    if (!str) return false;
+    int len = strlen(str);
+    if (len < 1 || len > max_len) return false;
+
+    for (int i = 0; i < len; i++) {
+        uint8_t c = (uint8_t)str[i];
+        if (c < 0x20 || c > 0x7E) {
+            ESP_LOGW(TAG, "Invalid char 0x%02X at position %d", c, i);
+            return false;
+        }
+    }
+    return true;
+}
+
+/* ==================== WiFi 配置处理（在 MQTT 任务上下文中运行） ==================== */
+
+static void process_wifi_config(void)
+{
+    char ssid[33] = {0};
+    char pass[33] = {0};
+    bool has_config = false;
+
+    /* 获取待处理的 WiFi 配置 */
+    if (xSemaphoreTake(g_wifi_cfg_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+        if (g_wifi_config_pending) {
+            strncpy(ssid, g_new_ssid, sizeof(ssid) - 1);
+            strncpy(pass, g_new_pass, sizeof(pass) - 1);
+            has_config = true;
+        }
+        xSemaphoreGive(g_wifi_cfg_mutex);
+    }
+
+    if (!has_config) return;
+
+    /* 标记配置进行中，阻止 event handler 自动重连插队 */
+    g_wifi_configuring = true;
+
+    ESP_LOGI(TAG, "=== WiFi Config Processing ===");
+    ESP_LOGI(TAG, "New SSID: %s", ssid);
+
+    /* ── ① 备份当前 WiFi 凭据 ── */
+    char old_ssid[33] = {0};
+    char old_pass[33] = {0};
+    if (nvs_load_wifi(old_ssid, sizeof(old_ssid), old_pass, sizeof(old_pass)) != ESP_OK) {
+        /* NVS 中没有，使用编译时默认值 */
+        strncpy(old_ssid, WIFI_SSID, sizeof(old_ssid) - 1);
+        strncpy(old_pass, WIFI_PASS, sizeof(old_pass) - 1);
+    }
+    nvs_save_backup_wifi(old_ssid, old_pass);
+    ESP_LOGI(TAG, "Backup saved: SSID=%s", old_ssid);
+
+    /* ── ② 尝试连接新 WiFi（最多 WIFI_CONFIG_MAX_ATTEMPTS 次） ── */
+    bool success = false;
+
+    for (int attempt = 1; attempt <= WIFI_CONFIG_MAX_ATTEMPTS; attempt++) {
+        ESP_LOGI(TAG, "--- Attempt %d/%d ---", attempt, WIFI_CONFIG_MAX_ATTEMPTS);
+
+        esp_err_t ret = esp_wifi_disconnect();
+        ESP_LOGI(TAG, "Disconnected, ret=%d", ret);
+        vTaskDelay(pdMS_TO_TICKS(500));
+
+        wifi_config_t wifi_cfg = {0};
+        strncpy((char *)wifi_cfg.sta.ssid, ssid, sizeof(wifi_cfg.sta.ssid) - 1);
+        strncpy((char *)wifi_cfg.sta.password, pass, sizeof(wifi_cfg.sta.password) - 1);
+        wifi_cfg.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
+
+        ret = esp_wifi_set_config(WIFI_IF_STA, &wifi_cfg);
+        if (ret != ESP_OK) {
+            ESP_LOGE(TAG, "esp_wifi_set_config failed: %d", ret);
+            g_wifi_config_result = CMD_WIFI_BADFMT;
+            goto restore_old_wifi;
+        }
+
+        g_wifi_got_ip_flag = false;
+        ret = esp_wifi_connect();
+        ESP_LOGI(TAG, "Connecting... ret=%d", ret);
+
+        /* 等待连接结果（超时 15 秒） */
+        TickType_t start = xTaskGetTickCount();
+        while ((xTaskGetTickCount() - start) * portTICK_PERIOD_MS < WIFI_CONFIG_TIMEOUT_MS) {
+            if (g_wifi_got_ip_flag) {
+                success = true;
+                break;
+            }
+            vTaskDelay(pdMS_TO_TICKS(200));
+        }
+
+        if (success) break;
+
+        ESP_LOGW(TAG, "Attempt %d/%d timed out", attempt, WIFI_CONFIG_MAX_ATTEMPTS);
+    }
+
+    /* ── ③ 处理结果 ── */
+    if (success) {
+        ESP_LOGI(TAG, "WiFi config SUCCESS — connected to %s", ssid);
+        nvs_save_wifi(ssid, pass);          /* 持久化新凭据 */
+        nvs_save_backup_wifi("", "");       /* 清除备份（已不需要） */
+        g_wifi_config_result = CMD_WIFI_OK;
+    } else {
+        ESP_LOGW(TAG, "WiFi config FAILED after %d attempts", WIFI_CONFIG_MAX_ATTEMPTS);
+
+    restore_old_wifi:
+        /* 恢复旧 WiFi */
+        ESP_LOGW(TAG, "Restoring old WiFi: SSID=%s", old_ssid);
+        esp_wifi_disconnect();
+        vTaskDelay(pdMS_TO_TICKS(500));
+
+        wifi_config_t old_cfg = {0};
+        strncpy((char *)old_cfg.sta.ssid, old_ssid, sizeof(old_cfg.sta.ssid) - 1);
+        strncpy((char *)old_cfg.sta.password, old_pass, sizeof(old_cfg.sta.password) - 1);
+        old_cfg.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
+
+        esp_wifi_set_config(WIFI_IF_STA, &old_cfg);
+        esp_wifi_connect();   /* 触发无限重连 */
+
+        if (g_wifi_config_result == 0) {
+            g_wifi_config_result = CMD_WIFI_FAIL;
+        }
+    }
+
+    /* 清除 pending 标志 */
+    if (xSemaphoreTake(g_wifi_cfg_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+        g_wifi_config_pending = false;
+        xSemaphoreGive(g_wifi_cfg_mutex);
+    }
+    g_wifi_configuring = false;
+
+    ESP_LOGI(TAG, "=== WiFi Config Done (result=0x%02X) ===", g_wifi_config_result);
+}
 
 /* ==================== MQTT 事件回调 ==================== */
 static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_t event_id, void *event_data)
@@ -155,7 +401,7 @@ static void spi_slave_task(void *pvParameters)
     ESP_LOGI(TAG, "[SPI Task] Started on Core %d, frame_size=%u bytes (expected 44)",
              xPortGetCoreID(), (unsigned)sizeof(pump_frame_t));
 
-    pump_frame_t local_recv_frame;
+    spi_recv_union_t local_recv;
     /* SPI 从机响应帧 (44B): head(2) + cmd(1) + flags(1) + reserve(38) + tail(2) */
     uint8_t send_buf[44] = {0};
 
@@ -171,12 +417,28 @@ static void spi_slave_task(void *pvParameters)
         send_buf[42] = 0x55;  /* tail low byte */
         send_buf[43] = 0xAA;  /* tail high byte */
 
-        memset(&local_recv_frame, 0, sizeof(pump_frame_t));
+        /* 检查是否有 WiFi 结果需要发送给主控 */
+        {
+            uint8_t wifi_res = 0;
+            if (xSemaphoreTake(g_wifi_cfg_mutex, 0) == pdTRUE) {
+                wifi_res = g_wifi_config_result;
+                if (wifi_res != 0) {
+                    g_wifi_config_result = 0;  /* 清除，只发送一次 */
+                }
+                xSemaphoreGive(g_wifi_cfg_mutex);
+            }
+            if (wifi_res != 0) {
+                ESP_LOGI(TAG, "[WiFi] Sending result 0x%02X to master", wifi_res);
+                send_buf[2] = wifi_res;
+            }
+        }
+
+        memset(&local_recv, 0, sizeof(local_recv));
 
         spi_slave_transaction_t trans = {
             .length    = sizeof(pump_frame_t) * 8,  /* 44 × 8 = 352 bits */
             .tx_buffer = send_buf,
-            .rx_buffer = &local_recv_frame,
+            .rx_buffer = &local_recv,
         };
 
         esp_err_t ret = spi_slave_queue_trans(SPI_SLAVE_HOST, &trans, portMAX_DELAY);
@@ -187,9 +449,78 @@ static void spi_slave_task(void *pvParameters)
         if (ret != ESP_OK) continue;
 
         size_t recv_len = (ret_trans->trans_len / 8);
+        uint16_t head_val = local_recv.raw[0] | ((uint16_t)local_recv.raw[1] << 8);
+
         if (recv_len == sizeof(pump_frame_t)) {
-            /* 正常收到 26 字节帧，继续校验 magic */
-            if (local_recv_frame.head == 0xAA55 && local_recv_frame.tail == 0x55AA) {
+            /* ── WiFi 配置帧检测（head=0xA55A） ── */
+            if (head_val == FRAME_HEAD_WIFI_CONFIG) {
+                ESP_LOGI(TAG, "[WiFi CFG] ===== WiFi frame received! =====");
+                wifi_config_frame_t *wifi = &local_recv.wifi_cfg;
+
+                ESP_LOGI(TAG, "[WiFi CFG] head=0x%04X total_len=%u seq=0x%02X tail=0x%04X",
+                         wifi->head, wifi->total_len, wifi->seq, wifi->tail);
+
+                if (wifi->tail == 0x5AA5 && wifi->total_len > 0 &&
+                    wifi->total_len <= 64 && wifi->seq == 0xFF) {
+
+                    /* 解析 SSID\0Password */
+                    char ssid[33] = {0};
+                    char pass[33] = {0};
+                    int null_pos = -1;
+
+                    for (int i = 0; i < 38 && i < wifi->total_len; i++) {
+                        if (wifi->payload[i] == 0) { null_pos = i; break; }
+                    }
+
+                    if (null_pos > 0 && null_pos < wifi->total_len) {
+                        int ssid_len = null_pos;
+                        int pass_len = wifi->total_len - null_pos - 1;
+
+                        if (ssid_len <= 32 && pass_len <= 32) {
+                            memcpy(ssid, wifi->payload, ssid_len);
+                            memcpy(pass, wifi->payload + null_pos + 1, pass_len);
+                            ssid[ssid_len] = '\0';
+                            pass[pass_len] = '\0';
+
+                            ESP_LOGI(TAG, "[WiFi CFG] SSID='%s' (%d), PASS len=%d",
+                                     ssid, ssid_len, pass_len);
+
+                            if (validate_ascii_printable(ssid, 32) &&
+                                validate_ascii_printable(pass, 32)) {
+                                if (xSemaphoreTake(g_wifi_cfg_mutex, portMAX_DELAY) == pdTRUE) {
+                                    strncpy(g_new_ssid, ssid, sizeof(g_new_ssid) - 1);
+                                    strncpy(g_new_pass, pass, sizeof(g_new_pass) - 1);
+                                    g_wifi_config_pending = true;
+                                    g_wifi_config_result = 0;
+                                    xSemaphoreGive(g_wifi_cfg_mutex);
+                                    ESP_LOGI(TAG, "[WiFi CFG] Queued for processing");
+                                }
+                            } else {
+                                ESP_LOGW(TAG, "[WiFi CFG] Invalid chars in SSID/pwd");
+                                if (xSemaphoreTake(g_wifi_cfg_mutex, portMAX_DELAY) == pdTRUE) {
+                                    g_wifi_config_result = CMD_WIFI_BADFMT;
+                                    xSemaphoreGive(g_wifi_cfg_mutex);
+                                }
+                            }
+                        } else {
+                            ESP_LOGW(TAG, "[WiFi CFG] ssid_len(%d) or pass_len(%d) > 32",
+                                     ssid_len, pass_len);
+                        }
+                    } else {
+                        ESP_LOGW(TAG, "[WiFi CFG] Invalid payload format: null_pos=%d total_len=%u",
+                                 null_pos, wifi->total_len);
+                    }
+                } else {
+                    ESP_LOGW(TAG, "[WiFi CFG] Frame validation failed: tail=0x%04X (expect 0x5AA5) "
+                             "total_len=%u seq=0x%02X",
+                             wifi->tail, wifi->total_len, wifi->seq);
+                }
+                /* WiFi 帧不更新传感器数据，继续下一轮 */
+                continue;
+            }
+
+            /* ── 传感器数据帧处理（head=0xAA55） ── */
+            if (local_recv.sensor.head == 0xAA55 && local_recv.sensor.tail == 0x55AA) {
                 // 更新主控最后活动时间
                 if (xSemaphoreTake(g_spi_tick_mutex, portMAX_DELAY) == pdTRUE) {
                     g_last_spi_tick = xTaskGetTickCount();
@@ -198,20 +529,21 @@ static void spi_slave_task(void *pvParameters)
                 }
 
                 // 处理复位通知（bit7）
-                if (local_recv_frame.pump_state & 0x80) {
+                if (local_recv.sensor.pump_state & 0x80) {
                     pump_cmd = 1;
                     ESP_LOGI(TAG, "[SPI] Reset notify, pump_cmd=1");
                 }
-                local_recv_frame.pump_state &= 0x7F;
+                local_recv.sensor.pump_state &= 0x7F;
 
                 // 存入共享区
                 if (xSemaphoreTake(g_data_mutex, portMAX_DELAY) == pdTRUE) {
-                    memcpy(&g_shared_pump_data, &local_recv_frame, sizeof(pump_frame_t));
+                    memcpy(&g_shared_pump_data, &local_recv.sensor, sizeof(pump_frame_t));
                     g_new_data_flag = true;
                     xSemaphoreGive(g_data_mutex);
                 }
             } else {
-                ESP_LOGW(TAG, "[SPI] Magic Error! Flushing...");
+                ESP_LOGW(TAG, "[SPI] Magic Error! head=0x%04X tail=0x%04X",
+                         local_recv.sensor.head, local_recv.sensor.tail);
                 vTaskDelay(pdMS_TO_TICKS(10));
             }
         } else {
@@ -223,7 +555,7 @@ static void spi_slave_task(void *pvParameters)
     }
 }
 
-/* ==================== 任务 2：MQTT 上报 + 主控离线心跳 ==================== */
+/* ==================== 任务 2：MQTT 上报 + WiFi 配置处理 + 主控离线心跳 ==================== */
 static void mqtt_report_task(void *pvParameters)
 {
     ESP_LOGI(TAG, "[MQTT Task] Started on Core %d", xPortGetCoreID());
@@ -234,6 +566,18 @@ static void mqtt_report_task(void *pvParameters)
     while (1) {
         bool need_to_send = false;
         vTaskDelay(pdMS_TO_TICKS(100));
+
+        /* ── 0. 检查 WiFi 配置请求（优先处理） ── */
+        {
+            bool pending = false;
+            if (xSemaphoreTake(g_wifi_cfg_mutex, 0) == pdTRUE) {
+                pending = g_wifi_config_pending;
+                xSemaphoreGive(g_wifi_cfg_mutex);
+            }
+            if (pending) {
+                process_wifi_config();
+            }
+        }
 
         // 1. 检查是否有新的 SPI 数据上报
         if (xSemaphoreTake(g_data_mutex, pdMS_TO_TICKS(10)) == pdTRUE) {
@@ -246,7 +590,7 @@ static void mqtt_report_task(void *pvParameters)
         }
 
         if (need_to_send) {
-            /* FFT fault type name lookup (must be before ESP_LOGI) */
+            /* FFT fault type name lookup */
             const char *fault_names[] = {
                 "normal", "imbalance", "misalignment", "cavitation", "dry-run", "bearing"
             };
@@ -379,6 +723,7 @@ static void spi_slave_init(void)
 {
     g_data_mutex = xSemaphoreCreateMutex();
     g_spi_tick_mutex = xSemaphoreCreateMutex();
+    g_wifi_cfg_mutex = xSemaphoreCreateMutex();
     g_last_spi_tick = xTaskGetTickCount();
     g_main_ctrl_online = false;
 
@@ -410,17 +755,28 @@ static void wifi_event_handler(void* arg, esp_event_base_t event_base, int32_t e
     } else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
         s_retry_num++;
         ESP_LOGW(TAG, "Wi-Fi disconnected, retry #%d", s_retry_num);
-        // 无限重连，加延时避免过于频繁
-        vTaskDelay(5000 / portTICK_PERIOD_MS);  // 5 秒后再试
-        esp_wifi_connect();
+
+        /* 如果 WiFi 配置正在进行中，不自动重连（由 process_wifi_config 控制） */
+        if (!g_wifi_configuring) {
+            vTaskDelay(5000 / portTICK_PERIOD_MS);  // 5 秒后再试
+            esp_wifi_connect();
+        }
     } else if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t* event = (ip_event_got_ip_t*) event_data;
         ESP_LOGI(TAG, "Got IP: " IPSTR, IP2STR(&event->ip_info.ip));
         s_retry_num = 0;   // 重连成功，计数器归零
+        g_wifi_got_ip_flag = true;
         xEventGroupSetBits(s_wifi_event_group, WIFI_CONNECTED_BIT);
     }
 }
 
+/**
+ * @brief 初始化 WiFi，优先从 NVS 加载凭据，否则使用编译时默认值。
+ *
+ * NVS 中存在凭据时直接使用（上次 LCD 修改后保存的），
+ * 不存在时使用编译时默认值并保存到 NVS。
+ * 这样 LCD 修改 WiFi 后断电重启仍保留。
+ */
 static void wifi_init_sta(void)
 {
     s_wifi_event_group = xEventGroupCreate();
@@ -434,21 +790,37 @@ static void wifi_init_sta(void)
     ESP_ERROR_CHECK(esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &wifi_event_handler, NULL, NULL));
     ESP_ERROR_CHECK(esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP, &wifi_event_handler, NULL, NULL));
 
-    wifi_config_t wifi_config = {
-        .sta = {
-            .ssid = WIFI_SSID,
-            .password = WIFI_PASS,
-            .threshold.authmode = WIFI_AUTH_WPA2_PSK,
-        },
-    };
+    wifi_config_t wifi_config = {0};
+
+    /* 尝试从 NVS 加载保存的 WiFi 凭据 */
+    char saved_ssid[33] = {0};
+    char saved_pass[33] = {0};
+
+    if (nvs_load_wifi(saved_ssid, sizeof(saved_ssid),
+                      saved_pass, sizeof(saved_pass)) == ESP_OK) {
+        ESP_LOGI(TAG, "Loaded WiFi from NVS: SSID=%s", saved_ssid);
+        strncpy((char *)wifi_config.sta.ssid, saved_ssid,
+                sizeof(wifi_config.sta.ssid) - 1);
+        strncpy((char *)wifi_config.sta.password, saved_pass,
+                sizeof(wifi_config.sta.password) - 1);
+    } else {
+        ESP_LOGI(TAG, "Using compile-time defaults: SSID=%s", WIFI_SSID);
+        strncpy((char *)wifi_config.sta.ssid, WIFI_SSID,
+                sizeof(wifi_config.sta.ssid) - 1);
+        strncpy((char *)wifi_config.sta.password, WIFI_PASS,
+                sizeof(wifi_config.sta.password) - 1);
+        /* 首次启动保存默认凭据到 NVS */
+        nvs_save_wifi(WIFI_SSID, WIFI_PASS);
+    }
+
+    wifi_config.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
+
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi_config));
     ESP_ERROR_CHECK(esp_wifi_start());
 
-    /* ==================== 新增：关闭 Wi-Fi 省电模式 ==================== */
-    // WIFI_PS_NONE 表示不休眠，全速运行无线网卡，能将 MQTT 接收延迟稳定在毫秒级
-    esp_wifi_set_ps(WIFI_PS_NONE); 
-    /* ================================================================= */
+    /* 关闭 Wi-Fi 省电模式 */
+    esp_wifi_set_ps(WIFI_PS_NONE);
 
     xEventGroupWaitBits(s_wifi_event_group, WIFI_CONNECTED_BIT, pdFALSE, pdFALSE, portMAX_DELAY);
 }
@@ -471,5 +843,3 @@ void app_main(void)
         vTaskDelay(1000 / portTICK_PERIOD_MS);
     }
 }
-
-
