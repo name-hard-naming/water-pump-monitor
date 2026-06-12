@@ -266,20 +266,30 @@ void threshold_config_ui_create(lv_obj_t *parent)
     lv_obj_set_style_text_font(g_result_label, &my_font_chinese_16, 0);
     lv_obj_align(g_result_label, LV_ALIGN_TOP_MID, 0, 86);
 
+    /*
+     * 三行输入紧凑布局：label/ta 成对，每行 6px 间距
+     * 振动: label y=100, ta y=116, h=26 → bottom 142
+     * 电流: label y=148, ta y=164, h=26 → bottom 190
+     * 温度: label y=196, ta y=212, h=26 → bottom 238
+     * 键盘: bottom, h=65 → top=255, gap 238→255 = 17px
+     */
+    #define TA_H   26
+    #define ROW_GAP 6
+
     /* ── 振动阈值行 ── */
     lv_obj_t *vib_label = lv_label_create(g_page);
     lv_label_set_text(vib_label, "振动阈值:");
     lv_obj_set_style_text_font(vib_label, &my_font_chinese_16, 0);
     lv_obj_set_style_text_color(vib_label, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_align(vib_label, LV_ALIGN_TOP_LEFT, 5, 108);
+    lv_obj_align(vib_label, LV_ALIGN_TOP_LEFT, 5, 100);
 
     g_vib_ta = lv_textarea_create(g_page);
     lv_textarea_set_one_line(g_vib_ta, true);
     lv_textarea_set_max_length(g_vib_ta, 12);
     lv_textarea_set_placeholder_text(g_vib_ta, "e.g. 1200000");
     lv_obj_set_width(g_vib_ta, 230);
-    lv_obj_set_height(g_vib_ta, 34);
-    lv_obj_align(g_vib_ta, LV_ALIGN_TOP_MID, 0, 128);
+    lv_obj_set_height(g_vib_ta, TA_H);
+    lv_obj_align(g_vib_ta, LV_ALIGN_TOP_MID, 0, 116);
     lv_obj_set_style_text_font(g_vib_ta, &lv_font_montserrat_14, 0);
     lv_obj_set_style_bg_color(g_vib_ta, lv_color_hex(0x2A2A3E), LV_PART_MAIN);
     lv_obj_set_style_text_color(g_vib_ta, lv_color_hex(0xFFFFFF), 0);
@@ -290,15 +300,15 @@ void threshold_config_ui_create(lv_obj_t *parent)
     lv_label_set_text(cur_label, "电流阈值(A):");
     lv_obj_set_style_text_font(cur_label, &my_font_chinese_16, 0);
     lv_obj_set_style_text_color(cur_label, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_align(cur_label, LV_ALIGN_TOP_LEFT, 5, 170);
+    lv_obj_align(cur_label, LV_ALIGN_TOP_LEFT, 5, 148);
 
     g_cur_ta = lv_textarea_create(g_page);
     lv_textarea_set_one_line(g_cur_ta, true);
     lv_textarea_set_max_length(g_cur_ta, 10);
     lv_textarea_set_placeholder_text(g_cur_ta, "e.g. 0.200");
     lv_obj_set_width(g_cur_ta, 230);
-    lv_obj_set_height(g_cur_ta, 34);
-    lv_obj_align(g_cur_ta, LV_ALIGN_TOP_MID, 0, 190);
+    lv_obj_set_height(g_cur_ta, TA_H);
+    lv_obj_align(g_cur_ta, LV_ALIGN_TOP_MID, 0, 164);
     lv_obj_set_style_text_font(g_cur_ta, &lv_font_montserrat_14, 0);
     lv_obj_set_style_bg_color(g_cur_ta, lv_color_hex(0x2A2A3E), LV_PART_MAIN);
     lv_obj_set_style_text_color(g_cur_ta, lv_color_hex(0xFFFFFF), 0);
@@ -309,24 +319,28 @@ void threshold_config_ui_create(lv_obj_t *parent)
     lv_label_set_text(tmp_label, "温度阈值(C):");
     lv_obj_set_style_text_font(tmp_label, &my_font_chinese_16, 0);
     lv_obj_set_style_text_color(tmp_label, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_align(tmp_label, LV_ALIGN_TOP_LEFT, 5, 232);
+    lv_obj_align(tmp_label, LV_ALIGN_TOP_LEFT, 5, 196);
 
     g_tmp_ta = lv_textarea_create(g_page);
     lv_textarea_set_one_line(g_tmp_ta, true);
     lv_textarea_set_max_length(g_tmp_ta, 8);
     lv_textarea_set_placeholder_text(g_tmp_ta, "e.g. 27.0");
     lv_obj_set_width(g_tmp_ta, 230);
-    lv_obj_set_height(g_tmp_ta, 34);
-    lv_obj_align(g_tmp_ta, LV_ALIGN_TOP_MID, 0, 252);
+    lv_obj_set_height(g_tmp_ta, TA_H);
+    lv_obj_align(g_tmp_ta, LV_ALIGN_TOP_MID, 0, 212);
     lv_obj_set_style_text_font(g_tmp_ta, &lv_font_montserrat_14, 0);
     lv_obj_set_style_bg_color(g_tmp_ta, lv_color_hex(0x2A2A3E), LV_PART_MAIN);
     lv_obj_set_style_text_color(g_tmp_ta, lv_color_hex(0xFFFFFF), 0);
     lv_obj_add_event_cb(g_tmp_ta, ta_focus_cb, LV_EVENT_FOCUSED, NULL);
 
-    /* ── LVGL 虚拟键盘（下半屏） ── */
+    #undef TA_H
+    #undef ROW_GAP
+
+    /* ── LVGL 数字键盘（仅数字 + '.' + '-' + 退格，紧凑 3 行） ── */
     g_keyboard = lv_keyboard_create(g_page);
-    lv_obj_set_size(g_keyboard, 240, 55);
+    lv_obj_set_size(g_keyboard, 240, 65);
     lv_obj_align(g_keyboard, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_keyboard_set_mode(g_keyboard, LV_KEYBOARD_MODE_NUMBER);
     lv_keyboard_set_textarea(g_keyboard, g_vib_ta);
     g_active_ta = g_vib_ta;
 
