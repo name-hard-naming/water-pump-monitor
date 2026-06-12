@@ -608,7 +608,7 @@ static void spi_slave_task(void *pvParameters)
         memset(&local_recv, 0, sizeof(local_recv));
 
         spi_slave_transaction_t trans = {
-            .length    = sizeof(pump_frame_t) * 8,  /* 44 × 8 = 352 bits */
+            .length    = sizeof(pump_frame_t) * 8,  /* 55 × 8 = 440 bits */
             .tx_buffer = send_buf,
             .rx_buffer = &local_recv,
         };
@@ -706,7 +706,23 @@ static void spi_slave_task(void *pvParameters)
                     pump_cmd = 1;
                     ESP_LOGI(TAG, "[SPI] Reset notify, pump_cmd=1");
                 }
-                local_recv.sensor.pump_state &= 0x7F;
+                // 提取实际水泵运行状态（0=停止, 1=运行）
+                uint8_t actual_state = local_recv.sensor.pump_state & 0x7F;
+                local_recv.sensor.pump_state = actual_state;
+
+                // 跟踪 pump_cmd 与主控实际状态同步
+                // LCD/传感器本地操作会改变 pump_state，但 ESP32S3 的 pump_cmd
+                // 不会自动感知。此处检测 pump_state 变化并同步 pump_cmd，
+                // 确保网页端下一次 start/stop 命令能产生边沿让主控端检测到。
+                {
+                    static uint8_t last_pump_state = 0xFF;  // 初始无效值
+                    if (last_pump_state != 0xFF && actual_state != last_pump_state) {
+                        pump_cmd = actual_state;
+                        ESP_LOGI(TAG, "[SPI] Pump state changed %u->%u, pump_cmd synced",
+                                 last_pump_state, actual_state);
+                    }
+                    last_pump_state = actual_state;
+                }
 
                 // 存入共享区
                 if (xSemaphoreTake(g_data_mutex, portMAX_DELAY) == pdTRUE) {
