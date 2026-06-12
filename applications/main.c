@@ -380,7 +380,15 @@ static void spi_communicate(void)
                    (unsigned long)recv_vib_thr, (int)recv_cur_thr, (long)recv_temp_thr);
     }
 
-    /* ── 处理从机远程控制命令（边沿检测：仅在命令变化时响应） ── */
+    /* ── 处理从机远程控制命令 ──
+     * 采用"边沿 + 电平"混合检测：
+     *   边沿检测：recv_cmd 发生变化 → 一定响应（处理网页端 start↔stop 切换）
+     *   电平检测：命令与当前水泵状态矛盾 → 也响应（处理 LCD 本地操作后
+     *            ESP32S3 的 pump_cmd 未同步变化的场景）
+     *
+     *   LCD关闭 → ESP32S3 pump_cmd 未变(仍为1) → 网页端再点"启动"
+     *   → recv_cmd(0x01)==last(0x01) 无边沿，但 alarm_active=1
+     *   → 电平检测触发，执行启动逻辑。                       */
     if (recv_cmd != 0xFF) {
         /* 检查是否为 WiFi 配置结果 (0x10/0x11/0x12) */
         uint8_t wifi_result = spi_sender_check_wifi_result(recv_cmd);
@@ -391,17 +399,32 @@ static void spi_communicate(void)
         /* 仅处理泵控制命令 (0x00/0x01) */
         else if (recv_cmd == 0x00 || recv_cmd == 0x01) {
             uint8_t last;
+            int    alarm_state;
             rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
-            last = g_sensor.last_recv_cmd;
+            last        = g_sensor.last_recv_cmd;
+            alarm_state = g_sensor.alarm_active;
             rt_mutex_release(&g_sensor_mutex);
 
-            if (recv_cmd != last) {
+            /* 边沿检测：命令变化 → 一定响应 */
+            int edge_trigger = (recv_cmd != last);
+            /* 电平检测：命令与状态矛盾 → 也响应
+             *   START cmd + 泵已停(alarm_active=1) → 用户希望重新开启
+             *   STOP  cmd + 泵运行(alarm_active=0) → 用户希望停止     */
+            int level_trigger = (recv_cmd == 0x01 && alarm_state) ||
+                                (recv_cmd == 0x00 && !alarm_state);
+
+            if (edge_trigger || level_trigger) {
+                if (level_trigger && !edge_trigger) {
+                    LOG_D("Remote cmd: level-triggered (cmd=0x%02X, alarm=%d)",
+                          recv_cmd, alarm_state);
+                }
+
                 rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
                 g_sensor.last_recv_cmd = recv_cmd;
                 rt_mutex_release(&g_sensor_mutex);
 
                 if (recv_cmd == 0x01) {
-                    LOG_D("Remote cmd: START PUMP (edge detected)");
+                    LOG_D("Remote cmd: START PUMP");
                     rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
                     g_sensor.user_stop_request = 0;
                     if (g_sensor.alarm_active) {
@@ -418,7 +441,7 @@ static void spi_communicate(void)
                     }
                     rt_mutex_release(&g_sensor_mutex);
                 } else if (recv_cmd == 0x00) {
-                    LOG_D("Remote cmd: STOP PUMP (edge detected)");
+                    LOG_D("Remote cmd: STOP PUMP");
                     rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
                     g_sensor.user_stop_request = 1;
                     if (!g_sensor.alarm_active) {
