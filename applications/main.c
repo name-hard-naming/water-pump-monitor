@@ -26,6 +26,7 @@
 #include "watchdog_app.h"
 #include "fft_analysis.h"
 #include "wifi_config_ui.h"
+#include "threshold_config_ui.h"
 
 #define DBG_TAG "main"
 #define DBG_LVL DBG_LOG
@@ -117,6 +118,12 @@ static struct
     /* ── 传感器报警次数统计（各传感器线程写入） ── */
     uint16_t alarm_cnt_vib;           /* 异常振动报警 次数 */
     uint16_t alarm_cnt_temp;          /* 温度过高报警 次数 */
+
+    /* ── 可修改的报警阈值（LCD 阈值页写入，传感器线程读取） ── */
+    uint32_t vib_threshold;           /* 振动阈值 (加速度平方和) */
+    int16_t  cur_threshold;           /* 电流阈值 (mA) */
+    int32_t  temp_threshold;          /* 温度阈值 (0.1°C) */
+    uint8_t  threshold_modified;      /* 1=阈值已被用户修改 */
 } g_sensor;
 
 /* INA219 设备句柄（仅 ina219_mon 线程访问，无需锁） */
@@ -260,6 +267,29 @@ void lcd_request_stop(void)
         alarm_start();  /* 蜂鸣器+LED+断继电器 */
     }
     rt_kprintf("[ALARM] LCD button: STOP pump (local)\n");
+}
+
+/*
+ * LCD 阈值修改：将用户输入的阈值写入共享数据体。
+ * 由 threshold_config_ui 的确定按钮回调调用（LVGL 上下文）。
+ * 输入已由 UI 层校验（范围合法、非空）。
+ *
+ * 单位约定（与 UI 层一致）：
+ *   vib_threshold  — 加速度平方和（uint32_t 原始值，无缩放）
+ *   cur_threshold   — mA（int16_t）
+ *   temp_threshold  — 0.1°C（int32_t）
+ */
+void lcd_set_thresholds(uint32_t vib, int16_t cur, int32_t temp)
+{
+    rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+    g_sensor.vib_threshold    = vib;
+    g_sensor.cur_threshold    = cur;
+    g_sensor.temp_threshold   = temp;
+    g_sensor.threshold_modified = 1;
+    rt_mutex_release(&g_sensor_mutex);
+
+    rt_kprintf("[THRESHOLD] LCD set: vib=%lu, cur=%d mA, temp=%ld (0.1°C)\n",
+               (unsigned long)vib, (int)cur, (long)temp);
 }
 
 /* ==================== SPI 通信（各传感器线程调用，SPI 互斥锁保护） ==================== */
@@ -417,6 +447,12 @@ static void lcd_display_update(void)
         disp.voltage_mv = (uint16_t)((voltage < 0 ? -voltage : voltage) * 1000 + 0.5f);
         disp.power_mw   = (uint16_t)((power < 0 ? -power : power) * 1000 + 0.5f);
     }
+
+    /* 可修改阈值 */
+    disp.vib_threshold     = g_sensor.vib_threshold;
+    disp.cur_threshold     = g_sensor.cur_threshold;
+    disp.temp_threshold    = g_sensor.temp_threshold;
+    disp.threshold_modified = g_sensor.threshold_modified;
     rt_mutex_release(&g_sensor_mutex);
 
     /* 运行时间：sys tick 从 0 开始，除以 1000 即为秒数 */
@@ -481,14 +517,17 @@ static void vib_monitor_thread_entry(void *parameter)
                        + (int32_t)accel.y * accel.y
                        + (int32_t)accel.z * accel.z;
 
-            int over_threshold = (sq > VIB_ALARM_THRESHOLD);
             int was_alarm_before, was_normal, vib_recovered;
             int should_trigger = 0;
 
-            /* 更新共享数据 + 检测报警边沿 */
+            /* 更新共享数据 + 检测报警边沿
+             * 同时读取当前阈值（可能已被 LCD 修改） */
             rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+            uint32_t vib_thr = g_sensor.vib_threshold;
             g_sensor.accel      = accel;
             g_sensor.vib_sq_sum = sq;
+
+            int over_threshold = (sq > (int32_t)vib_thr);
 
             was_alarm_before = g_sensor.vib_alarm;
             was_normal = !g_sensor.vib_alarm && over_threshold;
@@ -513,8 +552,8 @@ static void vib_monitor_thread_entry(void *parameter)
 
             if (should_trigger) {
                 should_trigger = 0;
-                rt_kprintf("[ALARM] Vibration: sq_sum=%d > threshold=%d\n",
-                           sq, VIB_ALARM_THRESHOLD);
+                rt_kprintf("[ALARM] Vibration: sq_sum=%ld > threshold=%lu\n",
+                           (long)sq, (unsigned long)vib_thr);
                 rt_kprintf("[ALARM] >>> ALARM ON <<<\n");
                 alarm_start();
             }
@@ -760,10 +799,10 @@ static void ina219_monitor_thread_entry(void *parameter)
         /* ── 3. 空转检测与重试循环状态机 ── */
         {
             int cur_ma = (int)((current < 0 ? -current : current) * 1000 + 0.5f);
-            int current_low = (cur_ma <= CUR_ALARM_THRESHOLD);
 
             int alarm_active, cur_alarm, vib, temp;
             int restart_delay, grace, user_stop;
+            int16_t cur_thr;
             rt_tick_t post_clear_tick;
 
             rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
@@ -773,6 +812,7 @@ static void ina219_monitor_thread_entry(void *parameter)
             temp            = g_sensor.temp_alarm;
             restart_delay   = g_sensor.restart_delay;
             grace           = g_sensor.grace;
+            cur_thr         = g_sensor.cur_threshold;
             user_stop       = g_sensor.user_stop_request;
             post_clear_tick = g_sensor.post_clear_tick;
             rt_mutex_release(&g_sensor_mutex);
@@ -789,7 +829,7 @@ static void ina219_monitor_thread_entry(void *parameter)
                 int can_trigger = !vib && !temp && (grace == 0) && !user_stop
                                   && !in_post_clear_grace;
 
-                if (!cur_alarm && current_low && can_trigger) {
+                if (!cur_alarm && (cur_ma <= cur_thr) && can_trigger) {
                     /* 原子操作：在同一个锁内设置 alarm_reason、alarm_active、
                        alarm_trigger_tick，消除与 vib/temp 线程的竞态窗口 */
                     rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
@@ -803,7 +843,7 @@ static void ina219_monitor_thread_entry(void *parameter)
                         rt_mutex_release(&g_sensor_mutex);
 
                         rt_kprintf("[ALARM] Current: %d mA <= threshold=%d mA (dry-run detected)\n",
-                                   cur_ma, CUR_ALARM_THRESHOLD);
+                                   cur_ma, (int)cur_thr);
                         rt_kprintf("[ALARM] >>> ALARM ON <<<\n");
                         alarm_start();
                     } else {
@@ -814,7 +854,7 @@ static void ina219_monitor_thread_entry(void *parameter)
                     }
                 }
                 /* 电流正常时确保 cur_alarm 清零 */
-                if (!current_low) {
+                if (!(cur_ma <= cur_thr)) {
                     rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
                     g_sensor.cur_alarm = 0;
                     g_sensor.alarm_reason &= ~ALARM_REASON_CUR;
@@ -840,7 +880,7 @@ static void ina219_monitor_thread_entry(void *parameter)
                     grace_ended = (g_sensor.grace == 0);
                     rt_mutex_release(&g_sensor_mutex);
 
-                    if (current_low) {
+                    if ((cur_ma <= cur_thr)) {
                         /* 冷却期内电流仍然低 → 空转未恢复，重新报警 */
                         rt_kprintf("[ALARM] Dry-run persists after restart — re-alarming\n");
                         alarm_start();  /* 蜂鸣器+LED+断继电器 */
@@ -875,7 +915,7 @@ static void ina219_monitor_thread_entry(void *parameter)
             {
                 /* ═══ 报警中 但不是我引起的（振动或温度报警） ═══ */
                 /* 电流恢复时清除 cur_alarm 标志 */
-                if (!current_low) {
+                if (!(cur_ma <= cur_thr)) {
                     rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
                     g_sensor.cur_alarm = 0;
                     g_sensor.alarm_reason &= ~ALARM_REASON_CUR;
@@ -1000,8 +1040,9 @@ static void temp_monitor_thread_entry(void *parameter)
 
             rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
             g_sensor.temp_raw = temp;
+            int32_t temp_thr = g_sensor.temp_threshold;
 
-            if (temp >= TEMP_ALARM_THRESHOLD) {
+            if (temp >= temp_thr) {
                 /* 温度超标：连续计数消抖（≥2 次才触发） */
                 temp_ok_count = 0;
                 temp_high_count++;
@@ -1031,9 +1072,10 @@ static void temp_monitor_thread_entry(void *parameter)
             if (was_normal) {
                 int sign = (temp < 0) ? -1 : 1;
                 int32_t abs_t = temp * sign;
-                rt_kprintf("[ALARM] Temperature: %s%d.%d C >= threshold=%d.%d C\n",
-                           sign < 0 ? "-" : "", abs_t / 10, abs_t % 10,
-                           TEMP_ALARM_THRESHOLD / 10, TEMP_ALARM_THRESHOLD % 10);
+                int32_t abs_thr = (temp_thr < 0) ? -temp_thr : temp_thr;
+                rt_kprintf("[ALARM] Temperature: %s%d.%d C >= threshold=%ld.%ld C\n",
+                           sign < 0 ? "-" : "", (int)(abs_t / 10), (int)(abs_t % 10),
+                           (long)(abs_thr / 10), (long)(abs_thr % 10));
                 trigger_alarm();
             }
 
@@ -1098,6 +1140,16 @@ static int system_hw_init(void)
         LOG_E("SPI mutex init failed!");
         return -RT_ERROR;
     }
+
+    /* 8. 初始化阈值默认值（来自宏定义） */
+    g_sensor.vib_threshold  = VIB_ALARM_THRESHOLD;
+    g_sensor.cur_threshold  = CUR_ALARM_THRESHOLD;
+    g_sensor.temp_threshold = TEMP_ALARM_THRESHOLD;
+    g_sensor.threshold_modified = 0;
+    LOG_I("Threshold defaults: vib=%lu, cur=%d mA, temp=%ld (0.1°C)",
+          (unsigned long)g_sensor.vib_threshold,
+          (int)g_sensor.cur_threshold,
+          (long)g_sensor.temp_threshold);
 
     LOG_I("=== System HW Init Complete ===");
     return RT_EOK;

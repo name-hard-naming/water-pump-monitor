@@ -13,7 +13,8 @@
 #include "lcd_ili9341.h"
 #include "spi_sender.h"     /* ALARM_REASON_* / SENSOR_FAULT_* 常量 */
 #include "touch_ft6336.h"   /* FT6336G 触摸驱动 */
-#include "wifi_config_ui.h" /* WiFi 配置页面 */
+#include "wifi_config_ui.h"      /* WiFi 配置页面 */
+#include "threshold_config_ui.h" /* 阈值修改页面 */
 #include <rtthread.h>
 
 /****************************
@@ -152,6 +153,16 @@ void pump_display_update(struct pump_display_data *data)
     if (g_disp_mutex) {
         rt_mutex_take(g_disp_mutex, RT_WAITING_FOREVER);
         g_disp = *data;
+        rt_mutex_release(g_disp_mutex);
+    }
+}
+
+/* 读取当前显示数据（线程安全） */
+void pump_display_get_current(struct pump_display_data *out)
+{
+    if (g_disp_mutex && out) {
+        rt_mutex_take(g_disp_mutex, RT_WAITING_FOREVER);
+        *out = g_disp;
         rt_mutex_release(g_disp_mutex);
     }
 }
@@ -435,6 +446,13 @@ static void btn_wifi_handler(lv_event_t *e)
     wifi_config_ui_show();
 }
 
+static void btn_threshold_handler(lv_event_t *e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    if (code != LV_EVENT_CLICKED) return;
+    threshold_config_ui_show();
+}
+
 void lv_user_gui_init(void)
 {
     g_disp_mutex = rt_mutex_create("pump_disp", RT_IPC_FLAG_FIFO);
@@ -641,6 +659,18 @@ void lv_user_gui_init(void)
         lv_obj_set_style_text_font(lbl_wifi, &lv_font_montserrat_14, 0);
         lv_obj_set_style_text_color(lbl_wifi, lv_color_hex(0xFFFFFF), 0);
         lv_obj_center(lbl_wifi);
+
+        /* 修改阈值按钮 — 屏幕左下角，"设备已运行"上方 */
+        lv_obj_t *btn_thr = lv_btn_create(lv_scr_act());
+        lv_obj_set_size(btn_thr, 70, 24);
+        lv_obj_align(btn_thr, LV_ALIGN_BOTTOM_LEFT, 2, 25);
+        lv_obj_set_style_bg_color(btn_thr, lv_color_hex(0x444400), LV_STATE_DEFAULT);
+        lv_obj_add_event_cb(btn_thr, btn_threshold_handler, LV_EVENT_CLICKED, NULL);
+        lv_obj_t *lbl_thr = lv_label_create(btn_thr);
+        lv_label_set_text(lbl_thr, "修改阈值");
+        lv_obj_set_style_text_font(lbl_thr, &my_font_chinese_16, 0);
+        lv_obj_set_style_text_color(lbl_thr, lv_color_hex(0xFFFF00), 0);
+        lv_obj_center(lbl_thr);
     }
 
     /* 500ms 刷新 */
@@ -648,4 +678,6 @@ void lv_user_gui_init(void)
 
     /* WiFi 配置页面（初始隐藏） */
     wifi_config_ui_create(lv_scr_act());
+    /* 阈值修改页面（初始隐藏） */
+    threshold_config_ui_create(lv_scr_act());
 }

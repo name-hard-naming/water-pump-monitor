@@ -40,6 +40,12 @@ struct pump_display_data {
     /* ── 传感器报警次数统计 ── */
     uint16_t alarm_cnt_vib;           /* 异常振动报警 次数 */
     uint16_t alarm_cnt_temp;          /* 温度过高报警 次数 */
+
+    /* ── 可修改的报警阈值（LCD 修改后由 main 线程写入，LVGL 线程只读） ── */
+    uint32_t vib_threshold;           /* 振动阈值 (加速度平方和) */
+    int16_t  cur_threshold;           /* 电流阈值 (mA) */
+    int32_t  temp_threshold;          /* 温度阈值 (0.1°C) */
+    uint8_t  threshold_modified;      /* 1=阈值已被用户修改 */
 };
 
 void lv_port_disp_init(void);
@@ -49,8 +55,12 @@ void lv_user_gui_init(void);
 /* 主线程调用：更新泵状态数据（线程安全） */
 void pump_display_update(struct pump_display_data *data);
 
+/* 读取当前显示数据（线程安全，用于 UI 获取默认值） */
+void pump_display_get_current(struct pump_display_data *out);
+
 /* LCD 按钮回调：由 LVGL 按钮事件触发，主线程实现（main.c），操作 g_sensor */
 void lcd_request_start(void);
 void lcd_request_stop(void);
+void lcd_set_thresholds(uint32_t vib, int16_t cur, int32_t temp);
 
 #endif /* APPLICATIONS_LVGL_USER_PORT_H_ */
