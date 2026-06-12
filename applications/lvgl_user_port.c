@@ -660,16 +660,16 @@ void lv_user_gui_init(void)
         lv_obj_set_style_text_color(lbl_wifi, lv_color_hex(0xFFFFFF), 0);
         lv_obj_center(lbl_wifi);
 
-        /* 修改阈值按钮 — 屏幕左下角，"设备已运行"上方 */
+        /* 修改阈值按钮 — 屏幕左下角，"设备已运行"上方，橙色 */
         lv_obj_t *btn_thr = lv_btn_create(lv_scr_act());
-        lv_obj_set_size(btn_thr, 70, 24);
+        lv_obj_set_size(btn_thr, 74, 28);
         lv_obj_align(btn_thr, LV_ALIGN_BOTTOM_LEFT, 2, 25);
-        lv_obj_set_style_bg_color(btn_thr, lv_color_hex(0x444400), LV_STATE_DEFAULT);
+        lv_obj_set_style_bg_color(btn_thr, lv_color_hex(0xCC6600), LV_STATE_DEFAULT);
         lv_obj_add_event_cb(btn_thr, btn_threshold_handler, LV_EVENT_CLICKED, NULL);
         lv_obj_t *lbl_thr = lv_label_create(btn_thr);
         lv_label_set_text(lbl_thr, "修改阈值");
         lv_obj_set_style_text_font(lbl_thr, &my_font_chinese_16, 0);
-        lv_obj_set_style_text_color(lbl_thr, lv_color_hex(0xFFFF00), 0);
+        lv_obj_set_style_text_color(lbl_thr, lv_color_hex(0xFFFFFF), 0);
         lv_obj_center(lbl_thr);
     }
 

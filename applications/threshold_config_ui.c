@@ -70,7 +70,7 @@ static void do_submit(void)
     }
 
     /* ── 解析电流阈值（浮点，单位 A → 转为 mA 整数） ── */
-    float cur_f = strtof(cur_str, &end);
+    float cur_f = (float)strtod(cur_str, &end);
     if (*end != '\0') {
         rt_kprintf("[THR-UI] Invalid cur: '%s'\n", cur_str);
         lv_label_set_text(g_result_label, "电流阈值格式无效");
@@ -87,7 +87,7 @@ static void do_submit(void)
     }
 
     /* ── 解析温度阈值（浮点，单位 °C → 转为 0.1°C 整数） ── */
-    float tmp_f = strtof(tmp_str, &end);
+    float tmp_f = (float)strtod(tmp_str, &end);
     if (*end != '\0') {
         rt_kprintf("[THR-UI] Invalid tmp: '%s'\n", tmp_str);
         lv_label_set_text(g_result_label, "温度阈值格式无效");
@@ -151,6 +151,7 @@ void threshold_config_ui_show(void)
 
     /* 读取当前阈值（来自共享数据体的最新值） */
     struct pump_display_data cur;
+    memset(&cur, 0, sizeof(cur));
     pump_display_get_current(&cur);
 
     char buf[32];
