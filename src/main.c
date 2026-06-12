@@ -25,8 +25,8 @@
 #include "hal/spi_types.h"
 
 /* ==================== 配置宏定义 ==================== */
-#define WIFI_SSID           "vivo S50t"
-#define WIFI_PASS           "210512200605"
+#define WIFI_SSID           "czl"
+#define WIFI_PASS           "20060515"
 
 #define MQTT_BROKER_URL     "mqtt://broker.emqx.io:1883"
 #define MQTT_TOPIC_PUB      "/pump/status"
@@ -47,6 +47,12 @@
 /* WiFi 配置超时（单位：毫秒） */
 #define WIFI_CONFIG_TIMEOUT_MS  10000
 #define WIFI_CONFIG_MAX_ATTEMPTS   1
+
+/*
+ * WiFi 凭据版本号 — 修改 WIFI_SSID / WIFI_PASS 后请 +1。
+ * 启动时若 NVS 版本与代码版本不一致，自动用编译时默认值覆盖 NVS。
+ */
+#define WIFI_CONFIG_VERSION     2
 
 static const char *TAG = "PUMP_NET";
 static EventGroupHandle_t s_wifi_event_group;
@@ -80,6 +86,7 @@ static EventGroupHandle_t s_wifi_event_group;
 #define NVS_KEY_PASS        "pass"
 #define NVS_KEY_BACK_SSID   "back_ssid"
 #define NVS_KEY_BACK_PASS   "back_pass"
+#define NVS_KEY_CFG_VER     "cfg_ver"
 
 /* ==================== 定长二进制帧结构体 (44 字节 packed) ==================== */
 typedef struct __attribute__((packed)) {
@@ -162,9 +169,10 @@ static void nvs_save_wifi(const char *ssid, const char *pass)
     if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &handle) == ESP_OK) {
         nvs_set_str(handle, NVS_KEY_SSID, ssid);
         nvs_set_str(handle, NVS_KEY_PASS, pass);
+        nvs_set_u8(handle, NVS_KEY_CFG_VER, WIFI_CONFIG_VERSION);
         nvs_commit(handle);
         nvs_close(handle);
-        ESP_LOGI(TAG, "WiFi saved to NVS: SSID=%s", ssid);
+        ESP_LOGI(TAG, "WiFi saved to NVS: SSID=%s (ver=%u)", ssid, WIFI_CONFIG_VERSION);
     }
 }
 
@@ -803,13 +811,31 @@ static void wifi_init_sta(void)
 
     wifi_config_t wifi_config = {0};
 
-    /* 尝试从 NVS 加载保存的 WiFi 凭据 */
+    /* 尝试从 NVS 加载保存的 WiFi 凭据（需版本匹配） */
     char saved_ssid[33] = {0};
     char saved_pass[33] = {0};
+    bool use_nvs = false;
 
     if (nvs_load_wifi(saved_ssid, sizeof(saved_ssid),
                       saved_pass, sizeof(saved_pass)) == ESP_OK) {
-        ESP_LOGI(TAG, "Loaded WiFi from NVS: SSID=%s", saved_ssid);
+        /* 检查版本：不一致则忽略 NVS 数据，使用默认值 */
+        nvs_handle_t handle;
+        uint8_t saved_ver = 0;
+        if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &handle) == ESP_OK) {
+            nvs_get_u8(handle, NVS_KEY_CFG_VER, &saved_ver);
+            nvs_close(handle);
+        }
+        if (saved_ver == WIFI_CONFIG_VERSION) {
+            use_nvs = true;
+            ESP_LOGI(TAG, "Loaded WiFi from NVS (ver=%u): SSID=%s",
+                     saved_ver, saved_ssid);
+        } else {
+            ESP_LOGI(TAG, "NVS WiFi ver mismatch (NVS=%u, code=%u) — using defaults",
+                     saved_ver, WIFI_CONFIG_VERSION);
+        }
+    }
+
+    if (use_nvs) {
         strncpy((char *)wifi_config.sta.ssid, saved_ssid,
                 sizeof(wifi_config.sta.ssid) - 1);
         strncpy((char *)wifi_config.sta.password, saved_pass,
@@ -820,7 +846,6 @@ static void wifi_init_sta(void)
                 sizeof(wifi_config.sta.ssid) - 1);
         strncpy((char *)wifi_config.sta.password, WIFI_PASS,
                 sizeof(wifi_config.sta.password) - 1);
-        /* 首次启动保存默认凭据到 NVS */
         nvs_save_wifi(WIFI_SSID, WIFI_PASS);
     }
 
