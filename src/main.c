@@ -45,8 +45,8 @@
 #define OFFLINE_HEARTBEAT_MS    1000    // 每秒发一次
 
 /* WiFi 配置超时（单位：毫秒） */
-#define WIFI_CONFIG_TIMEOUT_MS  15000
-#define WIFI_CONFIG_MAX_ATTEMPTS   2
+#define WIFI_CONFIG_TIMEOUT_MS  10000
+#define WIFI_CONFIG_MAX_ATTEMPTS   1
 
 static const char *TAG = "PUMP_NET";
 static EventGroupHandle_t s_wifi_event_group;
