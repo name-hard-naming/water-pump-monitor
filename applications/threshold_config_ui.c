@@ -122,7 +122,6 @@ static void do_submit(void)
     lcd_set_thresholds((uint32_t)vib_raw, cur_ma, tmp_dc);
 
     show_result("修改成功", lv_color_hex(0x00FF00));
-    if (g_btn_ok) lv_obj_add_state(g_btn_ok, LV_STATE_DISABLED);
 }
 
 /* ==================== 按钮回调 ==================== */
