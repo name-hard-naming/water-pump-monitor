@@ -276,5 +276,45 @@ int spi_sender_send_wifi_config(const char *ssid, const char *password)
               recv.head, recv.tail);
     }
 
+    /* ── 快速轮询：3 次 × 150ms 间隔，用 dummy 传感器帧探测 WiFi 结果 ── */
+    {
+        pump_frame_t dummy;
+        slave_ctrl_frame_t poll_recv;
+
+        for (int i = 0; i < 3; i++) {
+            rt_thread_mdelay(150);
+
+            memset(&dummy, 0, sizeof(dummy));
+            dummy.head = 0xAA55;
+            dummy.tail = 0x55AA;
+
+            memset(&poll_recv, 0, sizeof(poll_recv));
+
+            rt_mutex_take(&g_spi_mutex_internal, RT_WAITING_FOREVER);
+            rt_pin_write(SPI_CS_PIN, PIN_LOW);
+            rt_hw_us_delay(50);
+
+            rt_ssize_t poll_ret = rt_spi_transfer(spi_dev, &dummy, &poll_recv,
+                                                   sizeof(pump_frame_t));
+
+            rt_hw_us_delay(50);
+            rt_pin_write(SPI_CS_PIN, PIN_HIGH);
+            rt_mutex_release(&g_spi_mutex_internal);
+
+            if (poll_ret != sizeof(pump_frame_t)) continue;
+
+            if (poll_recv.head == 0x55AA && poll_recv.tail == 0xAA55) {
+                uint8_t cmd = poll_recv.cmd;
+                uint8_t wif_res = spi_sender_check_wifi_result(cmd);
+                if (wif_res != WIFI_RESULT_NONE) {
+                    LOG_I("WiFi config quick-poll SUCCESS: result=0x%02X (attempt %d)",
+                          wif_res, i + 1);
+                    return (int)wif_res;  /* 返回结果码，UI 可直接显示 */
+                }
+            }
+        }
+    }
+
+    LOG_I("WiFi config quick-poll: no immediate result (will arrive via async path)");
     return RT_EOK;
 }

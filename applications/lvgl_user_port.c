@@ -193,6 +193,9 @@ static void data_labels_set_hidden(int hide)
 
 static void display_refresh(void)
 {
+    /* 检查 WiFi 配置异步结果（超时 + 结果更新） */
+    wifi_config_ui_poll_result();
+
     if (!g_disp_mutex) return;
 
     struct pump_display_data d;

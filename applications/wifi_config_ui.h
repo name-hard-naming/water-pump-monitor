@@ -67,4 +67,12 @@ void wifi_config_ui_hide(void);
  */
 void wifi_config_ui_notify_result(uint8_t result);
 
+/**
+ * @brief Poll for pending WiFi config results and update UI
+ *
+ * Called from the main display refresh callback every 500ms.
+ * Checks asynchronous result, handles timeout, and updates labels.
+ */
+void wifi_config_ui_poll_result(void);
+
 #endif /* APPLICATIONS_WIFI_CONFIG_UI_H_ */
