@@ -420,8 +420,8 @@ static void spi_communicate(void)
                 } else if (recv_cmd == 0x00) {
                     LOG_D("Remote cmd: STOP PUMP (edge detected)");
                     rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
-                    g_sensor.user_stop_request = 1;
                     if (!g_sensor.alarm_active) {
+                        g_sensor.user_stop_request = 1;
                         g_sensor.alarm_reason       = 0;  /* 远程停止无传感器原因 */
                         g_sensor.alarm_active       = 1;
                         g_sensor.alarm_trigger_tick = rt_tick_get();
@@ -430,6 +430,8 @@ static void spi_communicate(void)
                         rt_pin_write(ALARM_LED_PIN, PIN_LOW);
                         rt_pin_write(ALARM_RELAY_PIN, PIN_LOW);
                     } else {
+                        /* 泵已在报警中（传感器触发），不覆盖 user_stop_request，
+                           保留传感器恢复后自动解警的能力 */
                         rt_mutex_release(&g_sensor_mutex);
                     }
                 }
