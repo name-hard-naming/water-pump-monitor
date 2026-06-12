@@ -25,6 +25,25 @@ static lv_obj_t *g_keyboard = NULL;
 static lv_obj_t *g_active_ta = NULL;
 static lv_obj_t *g_result_label = NULL;
 static lv_obj_t *g_btn_ok = NULL;
+static lv_timer_t *g_result_timer = NULL;
+
+/* 定时器回调：清除结果消息 */
+static void result_clear_cb(lv_timer_t *t)
+{
+    lv_label_set_text(g_result_label, "");
+    g_result_timer = NULL;
+}
+
+/* 辅助：设置结果消息 + 3秒后自动清除 + 恢复按钮 */
+static void show_result(const char *msg, lv_color_t color)
+{
+    lv_label_set_text(g_result_label, msg);
+    lv_obj_set_style_text_color(g_result_label, color, 0);
+    if (g_btn_ok) lv_obj_clear_state(g_btn_ok, LV_STATE_DISABLED);
+    if (g_result_timer) lv_timer_del(g_result_timer);
+    g_result_timer = lv_timer_create(result_clear_cb, 3000, NULL);
+    lv_timer_set_repeat_count(g_result_timer, 1);
+}
 
 /* ==================== 文本框焦点回调 ==================== */
 
@@ -54,8 +73,7 @@ static void do_submit(void)
         !cur_str || strlen(cur_str) == 0 ||
         !tmp_str || strlen(tmp_str) == 0) {
         rt_kprintf("[THR-UI] ABORT: empty field\n");
-        lv_label_set_text(g_result_label, "所有输入不能为空");
-        lv_obj_set_style_text_color(g_result_label, lv_color_hex(0xFFA500), 0);
+        show_result("所有输入不能为空", lv_color_hex(0xFFA500));
         return;
     }
 
@@ -64,8 +82,7 @@ static void do_submit(void)
     long vib_raw = strtol(vib_str, &end, 10);
     if (*end != '\0' || vib_raw < 100000 || vib_raw > 100000000) {
         rt_kprintf("[THR-UI] Invalid vib: '%s' -> %ld\n", vib_str, vib_raw);
-        lv_label_set_text(g_result_label, "阈值无效");
-        lv_obj_set_style_text_color(g_result_label, lv_color_hex(0xFFA500), 0);
+        show_result("阈值无效", lv_color_hex(0xFFA500));
         return;
     }
 
@@ -73,16 +90,14 @@ static void do_submit(void)
     float cur_f = (float)strtod(cur_str, &end);
     if (*end != '\0') {
         rt_kprintf("[THR-UI] Invalid cur: '%s'\n", cur_str);
-        lv_label_set_text(g_result_label, "格式无效");
-        lv_obj_set_style_text_color(g_result_label, lv_color_hex(0xFFA500), 0);
+        show_result("格式无效", lv_color_hex(0xFFA500));
         return;
     }
     int16_t cur_ma = (int16_t)(cur_f * 1000.0f + 0.5f);
     if (cur_ma < 1 || cur_ma > 10000) {
         rt_kprintf("[THR-UI] cur out of range: %f -> %d mA\n",
                    (double)cur_f, (int)cur_ma);
-        lv_label_set_text(g_result_label, "超出范围");
-        lv_obj_set_style_text_color(g_result_label, lv_color_hex(0xFFA500), 0);
+        show_result("超出范围", lv_color_hex(0xFFA500));
         return;
     }
 
@@ -90,16 +105,14 @@ static void do_submit(void)
     float tmp_f = (float)strtod(tmp_str, &end);
     if (*end != '\0') {
         rt_kprintf("[THR-UI] Invalid tmp: '%s'\n", tmp_str);
-        lv_label_set_text(g_result_label, "格式无效");
-        lv_obj_set_style_text_color(g_result_label, lv_color_hex(0xFFA500), 0);
+        show_result("格式无效", lv_color_hex(0xFFA500));
         return;
     }
     int32_t tmp_dc = (int32_t)(tmp_f * 10.0f + (tmp_f >= 0 ? 0.5f : -0.5f));
     if (tmp_dc < 0 || tmp_dc > 1250) {
         rt_kprintf("[THR-UI] tmp out of range: %f -> %ld\n",
                    (double)tmp_f, (long)tmp_dc);
-        lv_label_set_text(g_result_label, "超出范围");
-        lv_obj_set_style_text_color(g_result_label, lv_color_hex(0xFFA500), 0);
+        show_result("超出范围", lv_color_hex(0xFFA500));
         return;
     }
 
@@ -108,8 +121,7 @@ static void do_submit(void)
                (unsigned long)vib_raw, (int)cur_ma, (long)tmp_dc);
     lcd_set_thresholds((uint32_t)vib_raw, cur_ma, tmp_dc);
 
-    lv_label_set_text(g_result_label, "修改成功");
-    lv_obj_set_style_text_color(g_result_label, lv_color_hex(0x00FF00), 0);
+    show_result("修改成功", lv_color_hex(0x00FF00));
     if (g_btn_ok) lv_obj_add_state(g_btn_ok, LV_STATE_DISABLED);
 }
 
@@ -182,6 +194,8 @@ void threshold_config_ui_show(void)
     lv_keyboard_set_textarea(g_keyboard, g_vib_ta);
     g_active_ta = g_vib_ta;
 
+    /* 清除旧定时器 */
+    if (g_result_timer) { lv_timer_del(g_result_timer); g_result_timer = NULL; }
     lv_obj_clear_flag(g_page, LV_OBJ_FLAG_HIDDEN);
     rt_kprintf("[THR-UI] Page shown (current: vib=%lu cur=%d mA tmp=%ld)\n",
                (unsigned long)cur.vib_threshold,
@@ -191,6 +205,7 @@ void threshold_config_ui_show(void)
 void threshold_config_ui_hide(void)
 {
     if (g_page) {
+        if (g_result_timer) { lv_timer_del(g_result_timer); g_result_timer = NULL; }
         lv_obj_add_flag(g_page, LV_OBJ_FLAG_HIDDEN);
         rt_kprintf("[THR-UI] Page hidden\n");
     }

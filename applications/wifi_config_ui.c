@@ -30,6 +30,25 @@ static struct rt_mutex g_result_mutex;
 static volatile int g_waiting = 0;
 static volatile int g_timeout_cnt = 0;
 #define WIFI_CONFIG_TIMEOUT_CNT  70
+static lv_timer_t *g_result_timer = NULL;
+
+/* 定时器回调：清除结果消息 */
+static void result_clear_cb(lv_timer_t *t)
+{
+    lv_label_set_text(g_result_label, "");
+    g_result_timer = NULL;
+}
+
+/* 辅助：设置结果消息 + 3秒后自动清除 + 恢复按钮 */
+static void show_result(const char *msg, lv_color_t color)
+{
+    lv_label_set_text(g_result_label, msg);
+    lv_obj_set_style_text_color(g_result_label, color, 0);
+    if (g_btn_ok) lv_obj_clear_state(g_btn_ok, LV_STATE_DISABLED);
+    if (g_result_timer) lv_timer_del(g_result_timer);
+    g_result_timer = lv_timer_create(result_clear_cb, 3000, NULL);
+    lv_timer_set_repeat_count(g_result_timer, 1);
+}
 
 /* ==================== 文本框焦点回调 ==================== */
 
@@ -58,20 +77,17 @@ static void do_submit(void)
 
     if (!ssid || strlen(ssid) == 0) {
         rt_kprintf("[WiFi-UI] ABORT: SSID is empty\n");
-        lv_label_set_text(g_result_label, "请输入名称");
-        lv_obj_set_style_text_color(g_result_label, lv_color_hex(0xFFA500), 0);
+        show_result("请输入名称", lv_color_hex(0xFFA500));
         return;
     }
     if (strlen(ssid) > 32) {
         rt_kprintf("[WiFi-UI] ABORT: SSID too long (%d)\n", (int)strlen(ssid));
-        lv_label_set_text(g_result_label, "名称过长");
-        lv_obj_set_style_text_color(g_result_label, lv_color_hex(0xFFA500), 0);
+        show_result("名称过长", lv_color_hex(0xFFA500));
         return;
     }
     if (pwd && strlen(pwd) > 32) {
         rt_kprintf("[WiFi-UI] ABORT: password too long (%d)\n", (int)strlen(pwd));
-        lv_label_set_text(g_result_label, "密码过长");
-        lv_obj_set_style_text_color(g_result_label, lv_color_hex(0xFFA500), 0);
+        show_result("密码过长", lv_color_hex(0xFFA500));
         return;
     }
 
@@ -80,33 +96,28 @@ static void do_submit(void)
     rt_kprintf("[WiFi-UI] spi_sender_send_wifi_config returned %d\n", ret);
 
     if (ret == -RT_EINVAL) {
-        lv_label_set_text(g_result_label, "输入格式错误");
-        lv_obj_set_style_text_color(g_result_label, lv_color_hex(0xFFA500), 0);
+        show_result("输入格式错误", lv_color_hex(0xFFA500));
         return;
     }
 
     if (ret == WIFI_RESULT_OK) {
         rt_kprintf("[WiFi-UI] Direct result: SUCCESS\n");
-        lv_label_set_text(g_result_label, "修改成功");
-        lv_obj_set_style_text_color(g_result_label, lv_color_hex(0x00FF00), 0);
+        show_result("修改成功", lv_color_hex(0x00FF00));
         return;
     }
     if (ret == WIFI_RESULT_AUTH_FAIL) {
         rt_kprintf("[WiFi-UI] Direct result: AUTH FAIL\n");
-        lv_label_set_text(g_result_label, "名称或密码错误请重试");
-        lv_obj_set_style_text_color(g_result_label, lv_color_hex(0xFF0000), 0);
+        show_result("名称或密码错误请重试", lv_color_hex(0xFF0000));
         return;
     }
     if (ret == WIFI_RESULT_BAD_FORMAT) {
         rt_kprintf("[WiFi-UI] Direct result: BAD FORMAT\n");
-        lv_label_set_text(g_result_label, "输入格式错误");
-        lv_obj_set_style_text_color(g_result_label, lv_color_hex(0xFFA500), 0);
+        show_result("输入格式错误", lv_color_hex(0xFFA500));
         return;
     }
 
     if (ret != RT_EOK) {
-        lv_label_set_text(g_result_label, "发送失败请重试");
-        lv_obj_set_style_text_color(g_result_label, lv_color_hex(0xFF0000), 0);
+        show_result("发送失败请重试", lv_color_hex(0xFF0000));
         return;
     }
 
@@ -171,18 +182,15 @@ void wifi_config_ui_poll_result(void)
         switch (result) {
         case WIFI_RESULT_OK:
             rt_kprintf("[WiFi-UI] Result: SUCCESS\n");
-            lv_label_set_text(g_result_label, "修改成功");
-            lv_obj_set_style_text_color(g_result_label, lv_color_hex(0x00FF00), 0);
+            show_result("修改成功", lv_color_hex(0x00FF00));
             break;
         case WIFI_RESULT_AUTH_FAIL:
             rt_kprintf("[WiFi-UI] Result: AUTH FAIL\n");
-            lv_label_set_text(g_result_label, "名称或密码错误请重试");
-            lv_obj_set_style_text_color(g_result_label, lv_color_hex(0xFF0000), 0);
+            show_result("名称或密码错误请重试", lv_color_hex(0xFF0000));
             break;
         case WIFI_RESULT_BAD_FORMAT:
             rt_kprintf("[WiFi-UI] Result: BAD FORMAT\n");
-            lv_label_set_text(g_result_label, "输入格式错误");
-            lv_obj_set_style_text_color(g_result_label, lv_color_hex(0xFFA500), 0);
+            show_result("输入格式错误", lv_color_hex(0xFFA500));
             break;
         default:
             break;
@@ -199,8 +207,7 @@ void wifi_config_ui_poll_result(void)
             if (g_btn_ok) {
                 lv_obj_clear_state(g_btn_ok, LV_STATE_DISABLED);
             }
-            lv_label_set_text(g_result_label, "配置超时请检查联网端");
-            lv_obj_set_style_text_color(g_result_label, lv_color_hex(0xFF0000), 0);
+            show_result("配置超时请检查联网端", lv_color_hex(0xFF0000));
         }
     }
 }
@@ -234,6 +241,8 @@ void wifi_config_ui_show(void)
         rt_mutex_release(&g_result_mutex);
         lv_keyboard_set_textarea(g_keyboard, g_ssid_ta);
         g_active_ta = g_ssid_ta;
+        /* 清除旧定时器 */
+        if (g_result_timer) { lv_timer_del(g_result_timer); g_result_timer = NULL; }
         rt_kprintf("[WiFi-UI] Page shown\n");
     }
 }
@@ -243,6 +252,7 @@ void wifi_config_ui_hide(void)
     if (g_page) {
         g_waiting = 0;
         g_timeout_cnt = 0;
+        if (g_result_timer) { lv_timer_del(g_result_timer); g_result_timer = NULL; }
         lv_obj_add_flag(g_page, LV_OBJ_FLAG_HIDDEN);
         rt_kprintf("[WiFi-UI] Page hidden\n");
     }
