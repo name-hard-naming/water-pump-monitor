@@ -142,6 +142,8 @@ static SemaphoreHandle_t g_spi_tick_mutex = NULL;  // 保护 g_last_spi_tick 和
 static bool        g_wifi_config_pending  = false;  /* 有待处理的 WiFi 配置 */
 static bool        g_wifi_configuring     = false;  /* 配置进行中（阻止事件回调插队重连） */
 static uint8_t     g_wifi_config_result   = 0;      /* 0=未就绪, 0x10=成功, 0x11=失败, 0x12=格式错误 */
+static int         g_wifi_result_retries  = 0;      /* 结果重发计数（确保主控端收到） */
+#define WIFI_RESULT_RETRY_MAX   5                   /* 最多重发 5 次 */
 static char        g_new_ssid[33]         = {0};    /* 新 WiFi SSID（最多 32 字符） */
 static char        g_new_pass[33]         = {0};    /* 新 WiFi 密码（最多 32 字符） */
 static char        g_back_ssid[33]        = {0};    /* 备份旧 SSID */
@@ -288,6 +290,7 @@ static void process_wifi_config(void)
         if (ret != ESP_OK) {
             ESP_LOGE(TAG, "esp_wifi_set_config failed: %d", ret);
             g_wifi_config_result = CMD_WIFI_BADFMT;
+            g_wifi_result_retries = WIFI_RESULT_RETRY_MAX;
             goto restore_old_wifi;
         }
 
@@ -316,6 +319,7 @@ static void process_wifi_config(void)
         nvs_save_wifi(ssid, pass);          /* 持久化新凭据 */
         nvs_save_backup_wifi("", "");       /* 清除备份（已不需要） */
         g_wifi_config_result = CMD_WIFI_OK;
+        g_wifi_result_retries = WIFI_RESULT_RETRY_MAX;
     } else {
         ESP_LOGW(TAG, "WiFi config FAILED after %d attempts", WIFI_CONFIG_MAX_ATTEMPTS);
 
@@ -335,6 +339,7 @@ static void process_wifi_config(void)
 
         if (g_wifi_config_result == 0) {
             g_wifi_config_result = CMD_WIFI_FAIL;
+            g_wifi_result_retries = WIFI_RESULT_RETRY_MAX;
         }
     }
 
@@ -423,12 +428,17 @@ static void spi_slave_task(void *pvParameters)
             if (xSemaphoreTake(g_wifi_cfg_mutex, 0) == pdTRUE) {
                 wifi_res = g_wifi_config_result;
                 if (wifi_res != 0) {
-                    g_wifi_config_result = 0;  /* 清除，只发送一次 */
+                    g_wifi_result_retries--;
+                    if (g_wifi_result_retries <= 0) {
+                        g_wifi_config_result = 0;  /* 重发次数用尽，清除 */
+                        ESP_LOGI(TAG, "[WiFi] Result 0x%02X retries exhausted, cleared", wifi_res);
+                    }
                 }
                 xSemaphoreGive(g_wifi_cfg_mutex);
             }
             if (wifi_res != 0) {
-                ESP_LOGI(TAG, "[WiFi] Sending result 0x%02X to master", wifi_res);
+                ESP_LOGI(TAG, "[WiFi] Sending result 0x%02X to master (retries_left=%d)",
+                         wifi_res, g_wifi_result_retries);
                 send_buf[2] = wifi_res;
             }
         }
@@ -499,6 +509,7 @@ static void spi_slave_task(void *pvParameters)
                                 ESP_LOGW(TAG, "[WiFi CFG] Invalid chars in SSID/pwd");
                                 if (xSemaphoreTake(g_wifi_cfg_mutex, portMAX_DELAY) == pdTRUE) {
                                     g_wifi_config_result = CMD_WIFI_BADFMT;
+                                    g_wifi_result_retries = WIFI_RESULT_RETRY_MAX;
                                     xSemaphoreGive(g_wifi_cfg_mutex);
                                 }
                             }
