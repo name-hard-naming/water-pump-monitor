@@ -306,7 +306,15 @@ static void spi_communicate(void)
     uint16_t pow_mw_val;
     uint16_t fc_imbalance, fc_misalign, fc_cavitation, fc_dryrun, fc_bearing;
     uint16_t ac_vib, ac_temp;
+    uint32_t vib_thr;
+    int16_t  cur_thr;
+    int32_t  temp_thr;
+    uint8_t  thr_modified;
     uint8_t  recv_cmd = 0xFF;
+    uint8_t  recv_sub_cmd = 0;
+    uint32_t recv_vib_thr = 0;
+    int16_t  recv_cur_thr = 0;
+    int32_t  recv_temp_thr = 0;
     uint32_t sq;
 
     /* ── 从共享状态读取传感器数据 ── */
@@ -324,6 +332,11 @@ static void spi_communicate(void)
     fc_bearing      = g_sensor.fault_cnt_bearing;
     ac_vib          = g_sensor.alarm_cnt_vib;
     ac_temp         = g_sensor.alarm_cnt_temp;
+    /* 当前阈值（供网页端和LCD显示） */
+    vib_thr      = g_sensor.vib_threshold;
+    cur_thr      = g_sensor.cur_threshold;
+    temp_thr     = g_sensor.temp_threshold;
+    thr_modified = g_sensor.threshold_modified;
 
     /* INA219 数据也来自 g_sensor */
     {
@@ -350,8 +363,22 @@ static void spi_communicate(void)
                          fc_imbalance, fc_misalign, fc_cavitation,
                          fc_dryrun, fc_bearing,
                          ac_vib, ac_temp,
-                         &recv_cmd);
+                         vib_thr, cur_thr, temp_thr, thr_modified,
+                         &recv_cmd, &recv_sub_cmd,
+                         &recv_vib_thr, &recv_cur_thr, &recv_temp_thr);
     rt_mutex_release(&g_spi_mutex);
+
+    /* ── 处理从机网页端阈值更新 (sub_cmd=0x20) ── */
+    if (recv_sub_cmd == CMD_THRESHOLD_UPDATE) {
+        rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+        g_sensor.vib_threshold     = recv_vib_thr;
+        g_sensor.cur_threshold     = recv_cur_thr;
+        g_sensor.temp_threshold    = recv_temp_thr;
+        g_sensor.threshold_modified = 1;
+        rt_mutex_release(&g_sensor_mutex);
+        rt_kprintf("[THRESHOLD] Web set: vib=%lu, cur=%d mA, temp=%ld (0.1°C)\n",
+                   (unsigned long)recv_vib_thr, (int)recv_cur_thr, (long)recv_temp_thr);
+    }
 
     /* ── 处理从机远程控制命令（边沿检测：仅在命令变化时响应） ── */
     if (recv_cmd != 0xFF) {

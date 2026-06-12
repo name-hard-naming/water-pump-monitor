@@ -27,7 +27,7 @@
 /* ==================== 水泵状态标志 ==================== */
 #define PUMP_STATE_RESET_NOTIFY  0x80  /* bit7: 主控复位通知 */
 
-/* ==================== 主控→从机 数据帧 (44 字节, packed) ==================== */
+/* ==================== 主控→从机 数据帧 (55 字节, packed) ==================== */
 typedef struct __attribute__((packed))
 {
     uint16_t head;          /* 0xAA55                      — 偏移 0 */
@@ -51,33 +51,43 @@ typedef struct __attribute__((packed))
     uint16_t fault_cnt_bearing;      /* 轴承故障次数         — 偏移 36 */
     uint16_t alarm_cnt_vib;          /* 异常振动报警次数      — 偏移 38 */
     uint16_t alarm_cnt_temp;         /* 温度过高报警次数      — 偏移 40 */
-    uint16_t tail;          /* 0x55AA                      — 偏移 42 */
-} pump_frame_t;             /* 总计 44 字节 */
+    uint32_t vib_threshold;          /* 振动阈值 (加速度平方和) — 偏移 42 */
+    int16_t  cur_threshold;          /* 电流阈值 (mA)         — 偏移 46 */
+    int32_t  temp_threshold;         /* 温度阈值 (0.1°C)      — 偏移 48 */
+    uint8_t  threshold_modified;     /* 1=阈值已被用户修改     — 偏移 52 */
+    uint16_t tail;          /* 0x55AA                      — 偏移 53 */
+} pump_frame_t;             /* 总计 55 字节 */
 
-/* ==================== 从机→主控 控制帧 (44 字节, packed) ==================== */
+/* ==================== 从机→主控 控制帧 (55 字节, packed) ==================== */
 typedef struct __attribute__((packed))
 {
-    uint16_t head;          /* 0x55AA            — 偏移 0 */
-    uint8_t  cmd;           /* 0x01=启动, 0x00=停止 — 偏移 2 */
-    uint8_t  flags;         /* 保留标志位           — 偏移 3 */
-    uint8_t  reserve[38];   /* 填充至 44 字节      — 偏移 4 */
-    uint16_t tail;          /* 0xAA55            — 偏移 42 */
-} slave_ctrl_frame_t;       /* 总计 44 字节 */
+    uint16_t head;          /* 0x55AA                       — 偏移 0 */
+    uint8_t  cmd;           /* 0x01=启动, 0x00=停止, 0x10-12=WiFi结果 — 偏移 2 */
+    uint8_t  sub_cmd;       /* 0x00=无, 0x20=阈值更新         — 偏移 3 */
+    uint32_t vib_threshold; /* 网页端设定的振动阈值            — 偏移 4 */
+    int16_t  cur_threshold; /* 网页端设定的电流阈值 (mA)       — 偏移 8 */
+    int32_t  temp_threshold;/* 网页端设定的温度阈值 (0.1°C)    — 偏移 10 */
+    uint8_t  reserve[39];   /* 填充至 55 字节                 — 偏移 14 */
+    uint16_t tail;          /* 0xAA55                       — 偏移 53 */
+} slave_ctrl_frame_t;       /* 总计 55 字节 */
 
-/* ==================== WiFi 配置帧 (44 字节, packed) ==================== */
+/* ==================== WiFi 配置帧 (55 字节, packed) ==================== */
 /*
  * 主控端通过 SPI 发送 WiFi 配置到联网端。
  * 帧头使用 0xA55A 与传感器数据帧 (0xAA55) 区分。
- * 载荷格式：SSID\0Password，存储在 payload[0..37] 中。
+ * 载荷格式：SSID\0Password，存储在 payload[0..48] 中。
  */
 typedef struct __attribute__((packed))
 {
     uint16_t head;          /* 0xA55A                      — 偏移 0 */
     uint8_t  total_len;     /* SSID + '\0' + Password 总长  — 偏移 2 */
     uint8_t  seq;           /* 0xFF=单帧, 0x00..0xFE=分包序号 — 偏移 3 */
-    uint8_t  payload[38];   /* SSID\0Password               — 偏移 4 */
-    uint16_t tail;          /* 0x5AA5                      — 偏移 42 */
-} wifi_config_frame_t;      /* 总计 44 字节 */
+    uint8_t  payload[49];   /* SSID\0Password               — 偏移 4 */
+    uint16_t tail;          /* 0x5AA5                      — 偏移 53 */
+} wifi_config_frame_t;      /* 总计 55 字节 */
+
+/* ==================== 从机→主控 子命令码 ==================== */
+#define CMD_THRESHOLD_UPDATE   0x20   /* 网页端阈值更新 */
 
 /* ==================== WiFi 配置结果码 ==================== */
 #define WIFI_RESULT_OK         0x10   /* WiFi 连接成功 */
@@ -103,7 +113,13 @@ int spi_sender_init(void);
  * @param  runtime_seconds 设备运行时间 (秒)
  * @param  fc_imbalance, fc_misalign, fc_cavitation, fc_dryrun, fc_bearing  FFT 故障次数
  * @param  ac_vib, ac_temp  异常振动/温度过高 报警次数
+ * @param  vib_thr, cur_thr, temp_thr  当前报警阈值 (写入SPI帧，供网页/LCD显示)
+ * @param  thr_modified  阈值是否已被用户修改
  * @param  recv_cmd         输出: 从机返回的命令 (0x01=启动, 0x00=停止, 0xFF=无效)
+ * @param  recv_sub_cmd     输出: 从机返回的子命令 (0x20=阈值更新)
+ * @param  recv_vib_thr     输出: 网页端设定的振动阈值 (sub_cmd=0x20时有效)
+ * @param  recv_cur_thr     输出: 网页端设定的电流阈值 (sub_cmd=0x20时有效)
+ * @param  recv_temp_thr    输出: 网页端设定的温度阈值 (sub_cmd=0x20时有效)
  */
 void spi_sender_send_full(int16_t ax, int16_t ay, int16_t az,
                           uint32_t sq_sum,
@@ -116,7 +132,11 @@ void spi_sender_send_full(int16_t ax, int16_t ay, int16_t az,
                           uint16_t fc_cavitation, uint16_t fc_dryrun,
                           uint16_t fc_bearing,
                           uint16_t ac_vib, uint16_t ac_temp,
-                          uint8_t *recv_cmd);
+                          uint32_t vib_thr, int16_t cur_thr,
+                          int32_t temp_thr, uint8_t thr_modified,
+                          uint8_t *recv_cmd, uint8_t *recv_sub_cmd,
+                          uint32_t *recv_vib_thr, int16_t *recv_cur_thr,
+                          int32_t *recv_temp_thr);
 
 /**
  * @brief  通过 SPI 发送 WiFi 配置帧到联网端，并接收即时响应

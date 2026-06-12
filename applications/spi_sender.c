@@ -68,7 +68,7 @@ int spi_sender_init(void)
         return -RT_ERROR;
     }
 
-    LOG_I("SPI sender ready: bus=%s, device=%s, CS=PA4, mode=0, 2MHz, frame=%uB (44B expected)",
+    LOG_I("SPI sender ready: bus=%s, device=%s, CS=PA4, mode=0, 2MHz, frame=%uB (55B expected)",
           SPI_BUS_NAME, SPI_DEVICE_NAME, (unsigned)sizeof(pump_frame_t));
 
     /* 初始化 SPI 内部互斥锁 */
@@ -136,7 +136,11 @@ void spi_sender_send_full(int16_t ax, int16_t ay, int16_t az,
                           uint16_t fc_cavitation, uint16_t fc_dryrun,
                           uint16_t fc_bearing,
                           uint16_t ac_vib, uint16_t ac_temp,
-                          uint8_t *recv_cmd)
+                          uint32_t vib_thr, int16_t cur_thr,
+                          int32_t temp_thr, uint8_t thr_modified,
+                          uint8_t *recv_cmd, uint8_t *recv_sub_cmd,
+                          uint32_t *recv_vib_thr, int16_t *recv_cur_thr,
+                          int32_t *recv_temp_thr)
 {
     /* ── 构建主控发送帧 ── */
     pump_frame_t frame;
@@ -163,6 +167,10 @@ void spi_sender_send_full(int16_t ax, int16_t ay, int16_t az,
     frame.fault_cnt_bearing      = fc_bearing;
     frame.alarm_cnt_vib          = ac_vib;
     frame.alarm_cnt_temp         = ac_temp;
+    frame.vib_threshold          = vib_thr;
+    frame.cur_threshold          = cur_thr;
+    frame.temp_threshold         = temp_thr;
+    frame.threshold_modified     = thr_modified;
     frame.tail                 = 0x55AA;
 
     /* ── 全双工传输 ── */
@@ -171,19 +179,32 @@ void spi_sender_send_full(int16_t ax, int16_t ay, int16_t az,
 
     if (send_frame(&frame, &recv) != RT_EOK) {
         *recv_cmd = 0xFF;
+        if (recv_sub_cmd) *recv_sub_cmd = 0;
         return;
     }
 
     /* ── 验证接收帧完整性 ── */
     if (recv.head == 0x55AA && recv.tail == 0xAA55) {
         *recv_cmd = recv.cmd;    /* 0x01=启动, 0x00=停止, 或 0x10/0x11/0x12=WiFi结果 */
-        LOG_D("Slave response: cmd=0x%02X", recv.cmd);
+        if (recv_sub_cmd) *recv_sub_cmd = recv.sub_cmd;
+        /* 网页端阈值更新 (sub_cmd=0x20) */
+        if (recv.sub_cmd == CMD_THRESHOLD_UPDATE) {
+            if (recv_vib_thr)  *recv_vib_thr  = recv.vib_threshold;
+            if (recv_cur_thr)  *recv_cur_thr  = recv.cur_threshold;
+            if (recv_temp_thr) *recv_temp_thr = recv.temp_threshold;
+            LOG_D("Slave threshold update: vib=%lu cur=%d temp=%ld",
+                  (unsigned long)recv.vib_threshold,
+                  (int)recv.cur_threshold,
+                  (long)recv.temp_threshold);
+        }
+        LOG_D("Slave response: cmd=0x%02X sub_cmd=0x%02X", recv.cmd, recv.sub_cmd);
     } else {
         if (recv.head != 0x55AA)
             LOG_W("SPI recv head error: 0x%04X (expected 0x55AA)", recv.head);
         if (recv.tail != 0xAA55)
             LOG_W("SPI recv tail error: 0x%04X (expected 0xAA55)", recv.tail);
         *recv_cmd = 0xFF;
+        if (recv_sub_cmd) *recv_sub_cmd = 0;
     }
 }
 
@@ -223,8 +244,8 @@ int spi_sender_send_wifi_config(const char *ssid, const char *password)
     }
 
     int total = ssid_len + 1 + pwd_len;  /* SSID + '\0' + Password */
-    if (total > 38) {
-        LOG_E("Total payload %d exceeds 38 bytes", total);
+    if (total > 49) {
+        LOG_E("Total payload %d exceeds 49 bytes", total);
         return -RT_EINVAL;
     }
 
