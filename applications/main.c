@@ -264,7 +264,9 @@ void lcd_request_stop(void)
     g_sensor.alarm_reason = ALARM_REASON_LOCAL;
     rt_mutex_release(&g_sensor_mutex);
     if (should_start) {
-        alarm_start();  /* 蜂鸣器+LED+断继电器 */
+        /* 仅亮灯 + 断继电器，不启动蜂鸣器（本地按钮停止不需蜂鸣）*/
+        rt_pin_write(ALARM_LED_PIN, PIN_LOW);
+        rt_pin_write(ALARM_RELAY_PIN, PIN_LOW);
     }
     rt_kprintf("[ALARM] LCD button: STOP pump (local)\n");
 }
