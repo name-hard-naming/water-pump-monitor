@@ -6,18 +6,18 @@
  * Change Logs:
  * Date           Author       Notes
  * 2026-06-04     34069        FT6336G touch driver for PUMP-1 LCD
- *                             - Hardware reset via RST pin (PD3)
- *                             - INT pin (PD2) for touch-available detection
+ *                             - Hardware reset via RST pin (PD4)
+ *                             - INT pin (PD6) for touch-available detection
  *                             - Interrupt-driven or poll-based reading
  *
  * FT6336G is a capacitive touch controller using I2C (addr 0x38).
  * It can track up to 2 simultaneous touch points.
  *
  * Pin connections (PUMP-1):
- *   PD4 = I2C3 SCL
- *   PD5 = I2C3 SDA
- *   PD2 = INT  (active-low: pulled low when touch data available)
- *   PD3 = RST  (active-low reset: pulse low to reset chip)
+ *   PD5 = I2C3 SCL
+ *   PD7 = I2C3 SDA
+ *   PD6 = INT  (active-low: pulled low when touch data available)
+ *   PD4 = RST  (active-low reset: pulse low to reset chip)
  *
  * Register map (each touch point = 6 bytes):
  *   Pn_XH: [7:6]=Event, [5:4]=ID[1:0], [3:0]=X[11:8]
@@ -143,7 +143,7 @@ static rt_err_t ft6336g_read_regs(struct ft6336g_dev *dev, uint8_t reg,
  * @brief Initialize FT6336G touch controller.
  *
  * Full init sequence:
- *   1. Configure RST pin (PD3) as output and INT pin (PD2) as input-pullup
+ *   1. Configure RST pin (PD4) as output and INT pin (PD6) as input-pullup
  *   2. Hardware reset via RST pin
  *   3. I2C probe at address 0x38 with retries
  *   4. Read DEV_MODE register to confirm chip presence
@@ -159,7 +159,7 @@ int ft6336g_init(void)
 
     /* ── Step 1: Configure INT pin (input with pull-up) ── */
     rt_pin_mode(FT6336G_INT_PIN, PIN_MODE_INPUT_PULLUP);
-    LOG_D("FT6336G: INT pin configured (PD2, input-pullup)");
+    LOG_D("FT6336G: INT pin configured (PD6, input-pullup)");
 
     /* ── Step 2: Hardware reset ── */
     ft6336g_hw_reset();
@@ -202,7 +202,7 @@ int ft6336g_init(void)
     ft6336g_read_regs(dev, FT6336G_REG_GEST_ID, &gest_id, 1);
 
     g_initialized = 1;
-    LOG_I("FT6336G touch driver initialized (I2C addr 0x%02X, INT=PD2, RST=PD3)",
+    LOG_I("FT6336G touch driver initialized (I2C addr 0x%02X, INT=PD6, RST=PD4)",
           FT6336G_ADDR);
     return RT_EOK;
 }
