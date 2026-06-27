@@ -714,14 +714,34 @@ static void spi_slave_task(void *pvParameters)
                 // LCD/传感器本地操作会改变 pump_state，但 ESP32S3 的 pump_cmd
                 // 不会自动感知。此处检测 pump_state 变化并同步 pump_cmd，
                 // 确保网页端下一次 start/stop 命令能产生边沿让主控端检测到。
+                //
+                // ★ 冷却期：防止 pump_state → pump_cmd → SPI cmd → pump_state
+                //   的正反馈振荡。若 pump_state 因远程命令自身而改变，不加冷却
+                //   会形成"START→清报警→pump_state=1→同步cmd=1→发START→..."
+                //   的无限循环。2 秒冷却期打断此环路。
                 {
-                    static uint8_t last_pump_state = 0xFF;  // 初始无效值
-                    if (last_pump_state != 0xFF && actual_state != last_pump_state) {
-                        pump_cmd = actual_state;
-                        ESP_LOGI(TAG, "[SPI] Pump state changed %u->%u, pump_cmd synced",
-                                 last_pump_state, actual_state);
+                    static uint8_t   last_pump_state   = 0xFF;
+                    static TickType_t last_sync_tick    = 0;
+                    #define PUMP_SYNC_COOLDOWN_MS  2000
+
+                    if (last_pump_state == 0xFF) {
+                        /* 首次收到有效帧：仅记录初始状态，不同步 pump_cmd */
+                        last_pump_state = actual_state;
+                    } else if (actual_state != last_pump_state) {
+                        TickType_t now = xTaskGetTickCount();
+                        if ((now - last_sync_tick) * portTICK_PERIOD_MS
+                            >= PUMP_SYNC_COOLDOWN_MS) {
+                            pump_cmd = actual_state;
+                            last_sync_tick = now;
+                            ESP_LOGI(TAG, "[SPI] Pump state changed %u->%u, "
+                                     "pump_cmd synced",
+                                     last_pump_state, actual_state);
+                            last_pump_state = actual_state;
+                        }
+                        /* 冷却期内不更新 last_pump_state：保留旧值，
+                           等冷却期过后仍能检测到变化并同步。若 pump_state
+                           在冷却期内又变回原值，说明是反馈振荡，不应同步。 */
                     }
-                    last_pump_state = actual_state;
                 }
 
                 // 存入共享区
