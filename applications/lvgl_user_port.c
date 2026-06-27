@@ -283,7 +283,7 @@ static void display_refresh(void)
                                   "\n水泵温度过高");
 
         /* 本地按钮停止（ALARM_REASON_LOCAL） */
-        if (d.alarm_reason == ALARM_REASON_LOCAL) {
+        if (d.alarm_reason & ALARM_REASON_LOCAL) {
             offset += rt_snprintf(reason_buf + offset, sizeof(reason_buf) - offset,
                                   "\n本地按钮停止");
         }

@@ -68,6 +68,7 @@
 #define VIB_SPI_LCD_INTERVAL     10       /* 振动线程每 10 次采样做一次 SPI+LCD（200ms） */
 #define ALARM_MIN_HOLD_TICKS     (RT_TICK_PER_SECOND * 1)       /* 报警强制持续 1s，防停泵后振动消失立即解警 */
 #define POST_CLEAR_GRACE_TICKS   (RT_TICK_PER_SECOND * 2 )  /* 解警后 2s 内不触发空转，等电流爬升并稳定 */
+#define REMOTE_CMD_COOLDOWN_TICKS (RT_TICK_PER_SECOND * 2)   /* 远程命令冷却期 2s，打破 ESP32 pump_state 反馈振荡 */
 
 /* ==================== 统一共享传感器数据（互斥锁保护） ==================== */
 static struct rt_mutex g_sensor_mutex;
@@ -103,6 +104,7 @@ static struct
 
     /* ── 远程命令控制（SPI 通信后更新） ── */
     uint8_t  last_recv_cmd;       /* 上一次收到的有效命令 */
+    rt_tick_t last_remote_cmd_tick; /* 上次处理远程命令的时刻（冷却期用） */
     int      user_stop_request;   /* 1=用户主动停止（禁止自动重启） */
     /* ── FFT 频谱诊断结果（vib_mon 写入，LCD/SPI 只读） ── */
     uint8_t  fault_type;          /* 故障类型 (pump_fault_type_t) */
@@ -136,25 +138,24 @@ static struct rt_mutex g_spi_mutex;
 
 /*
  * 各传感器线程检测到异常时立即调用此函数。
- * 内部用互斥锁保证 alarm_start() 只执行一次，防止重复触发。
+ * 每次调用都会执行 alarm_start() 确保硬件状态一致（INA219 重试循环
+ * 可能在 alarm_active=1 期间临时恢复正常硬件状态，新报警需重新断开继电器）。
  * 调用者负责在调用前打印具体的报警原因。
  */
 static void trigger_alarm(void)
 {
-    int should_start = 0;
-
     rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
     if (!g_sensor.alarm_active) {
         g_sensor.alarm_active       = 1;
         g_sensor.alarm_trigger_tick = rt_tick_get();
-        should_start = 1;
     }
     rt_mutex_release(&g_sensor_mutex);
 
-    if (should_start) {
-        rt_kprintf("[ALARM] >>> ALARM ON <<<\n");
-        alarm_start();   /* 蜂鸣器 + LED + 继电器立即动作 */
-    }
+    /* 每次传感器触发报警都调用 alarm_start()，确保硬件状态一致。
+     * INA219 空转重试循环可能在 alarm_active=1 期间调用 alarm_stop()
+     * 临时接通继电器，此时若温度/振动新触发报警，必须重新断开继电器。 */
+    rt_kprintf("[ALARM] >>> ALARM ON <<<\n");
+    alarm_start();   /* 蜂鸣器 + LED + 继电器立即动作 */
 }
 
 /*
@@ -261,7 +262,7 @@ void lcd_request_stop(void)
         g_sensor.alarm_trigger_tick = rt_tick_get();
         should_start = 1;
     }
-    g_sensor.alarm_reason = ALARM_REASON_LOCAL;
+    g_sensor.alarm_reason |= ALARM_REASON_LOCAL;
     rt_mutex_release(&g_sensor_mutex);
     if (should_start) {
         /* 仅亮灯 + 断继电器，不启动蜂鸣器（本地按钮停止不需蜂鸣）*/
@@ -393,13 +394,30 @@ static void spi_communicate(void)
         /* 仅处理泵控制命令 (0x00/0x01) */
         else if (recv_cmd == 0x00 || recv_cmd == 0x01) {
             uint8_t last;
+            rt_tick_t last_tick;
             rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
             last = g_sensor.last_recv_cmd;
+            last_tick = g_sensor.last_remote_cmd_tick;
             rt_mutex_release(&g_sensor_mutex);
 
             if (recv_cmd != last) {
+                /* 冷却期检查：打断 ESP32 pump_state 反馈振荡。
+                 * ESP32 可能根据 pump_state 交替发送 START/STOP，
+                 * 若不加冷却期会形成：START→清报警→pump_state=1→ESP32发STOP
+                 * →设报警→pump_state=0→ESP32发START→... 的死循环。 */
+                rt_tick_t now = rt_tick_get();
+                if (now - last_tick < REMOTE_CMD_COOLDOWN_TICKS) {
+                    /* 冷却期内：不更新 last_recv_cmd，让该命令在冷却期后仍被
+                     * 识别为新边沿；同时阻断反馈环路的快速振荡。 */
+                    LOG_D("Remote cmd 0x%02X ignored: cooldown (%d ticks left)",
+                          recv_cmd,
+                          (int)(REMOTE_CMD_COOLDOWN_TICKS - (now - last_tick)));
+                    goto skip_remote_cmd;
+                }
+
                 rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
                 g_sensor.last_recv_cmd = recv_cmd;
+                g_sensor.last_remote_cmd_tick = now;
                 rt_mutex_release(&g_sensor_mutex);
 
                 if (recv_cmd == 0x01) {
@@ -439,6 +457,7 @@ static void spi_communicate(void)
                 }
             }
         }
+skip_remote_cmd: ;
     }
 }
 
@@ -573,8 +592,11 @@ static void vib_monitor_thread_entry(void *parameter)
                 if (!g_sensor.alarm_active) {
                     g_sensor.alarm_active       = 1;
                     g_sensor.alarm_trigger_tick = rt_tick_get();
-                    should_trigger = 1;
                 }
+                /* 即使 alarm_active 已置位（如 INA219 重试循环已将硬件恢复
+                   正常），也必须调用 alarm_start() 确保继电器/蜂鸣器正确反映
+                   本次新产生的振动报警 */
+                should_trigger = 1;
             }
             if (vib_recovered) {
                 if (!g_sensor.alarm_active
@@ -737,9 +759,10 @@ static void vib_monitor_thread_entry(void *parameter)
  * 空转重试循环：
  *   - 正常运行：电流 ≤ 阈值 → 触发报警，设 restart_delay
  *   - 报警中等待：递减 restart_delay（停泵 3s）
- *   - 重启测试：restart_delay==0 → 临时重启水泵，设 grace 冷却期
+ *   - 重启测试：restart_delay==0 → 检查无其他传感器报警后，临时重启水泵，设 grace 冷却期
  *   - 冷却检测：grace 内电流仍低 → 重新报警并重置倒计时
  *              grace 结束且电流正常 → 清除 cur_alarm，try_clear_alarm()
+ *   - 若振动/温度报警激活中 → 跳过本次重启测试，重置倒计时等待
  */
 static void ina219_monitor_thread_entry(void *parameter)
 {
@@ -936,12 +959,30 @@ static void ina219_monitor_thread_entry(void *parameter)
                 else
                 {
                     /* ── 状态 C：restart_delay==0 && grace==0 → 重启测试 ── */
-                    rt_kprintf("[ALARM] Restarting pump for dry-run test...\n");
-                    alarm_stop();
-
+                    /* 重启前检查：是否有振动或温度报警仍在触发。
+                     * 若有，跳过本次重启测试，等待其他报警解除。
+                     * 否则 INA219 的 alarm_stop() 会与其他传感器的 alarm_start()
+                     * 形成竞争，导致继电器反复通断。 */
+                    int other_alarm;
                     rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
-                    g_sensor.grace = RESTART_GRACE_CYCLES;
+                    other_alarm = g_sensor.vib_alarm || g_sensor.temp_alarm;
                     rt_mutex_release(&g_sensor_mutex);
+
+                    if (other_alarm) {
+                        rt_kprintf("[ALARM] Dry-run retry skipped: "
+                                   "other alarm active (vib=%d, temp=%d)\n",
+                                   g_sensor.vib_alarm, g_sensor.temp_alarm);
+                        rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+                        g_sensor.restart_delay = RESTART_DELAY_CYCLES;
+                        rt_mutex_release(&g_sensor_mutex);
+                    } else {
+                        rt_kprintf("[ALARM] Restarting pump for dry-run test...\n");
+                        alarm_stop();
+
+                        rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+                        g_sensor.grace = RESTART_GRACE_CYCLES;
+                        rt_mutex_release(&g_sensor_mutex);
+                    }
                 }
             }
             else
