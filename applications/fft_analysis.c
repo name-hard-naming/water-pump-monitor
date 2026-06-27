@@ -220,6 +220,26 @@ static pump_fault_type_t classify_fault(const float32_t *mag, uint32_t bins)
     float peak1_freq = peak1_bin * FREQ_RESOLUTION;
     float tol        = g_diag_config.harmonic_tolerance_hz;
 
+    /* ── 信号质量检查：1X 峰必须显著高于噪声地板 ── */
+    {
+        float avg_mag = 0.0f;
+        for (uint32_t i = 1; i < bins; i++) {
+            avg_mag += mag[i];
+        }
+        avg_mag /= (float)(bins - 1);
+
+        float prominence = peak1_amp / (avg_mag + 0.001f);
+        float prom_min   = g_diag_config.peak_prominence_min;
+
+        if (prominence < prom_min) {
+            LOG_I("[FFT] 1X peak not prominent: %.1f / %.1f = %.1f < %.1f "
+                  "→ noise floor → NORMAL",
+                  (double)peak1_amp, (double)avg_mag,
+                  (double)prominence, (double)prom_min);
+            return PUMP_FAULT_NONE;
+        }
+    }
+
     /* ── 3. 找 2X 谐波 ── */
     float32_t peak2_amp = 0.0f;
     float target_2x = peak1_freq * 2.0f;

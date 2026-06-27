@@ -33,6 +33,18 @@ int mpu6050_init(void)
     }
 
     LOG_I("MPU6050 init succeed");
+
+    /* 设置加速度量程为 ±8g（微型水泵振动可能超 2g，留足余量）
+     *   ±2g → 分辨率 0.061 mg/LSB，量程 ±2000 mg
+     *   ±8g → 分辨率 0.244 mg/LSB，量程 ±8000 mg
+     *   微型泵正常振动 ~100 mg，故障时可达 1000-4000 mg */
+    if (mpu6xxx_set_param(mpu_dev, MPU6XXX_ACCEL_RANGE,
+                          MPU6XXX_ACCEL_RANGE_8G) != RT_EOK) {
+        LOG_W("MPU6050 set accel range to 8g failed, using default");
+    } else {
+        LOG_I("MPU6050 accel range set to +/-8g");
+    }
+
     return 0;
 }
 

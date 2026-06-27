@@ -56,14 +56,26 @@ typedef struct {
 
     /* ── 谐波搜索容差 ── */
     float    harmonic_tolerance_hz;   /* 谐波匹配容差 Hz（默认 2.0） */
+
+    /* ── 信号质量 ── */
+    float    peak_prominence_min;     /* 1X 峰必须 > 频谱均值 × N，否则视为噪声
+                                         桌面无振动时噪声峰不显著，防汽蚀误判 */
 } pump_diag_config_t;
 
-/* 默认配置 — 向后兼容旧行为（900~3600 RPM 通用水泵） */
+/* 默认配置 — 适配 480~7200 RPM 通用旋转机械
+ *
+ * 适配你的泵只需修改 rpm_1x_min_hz / rpm_1x_max_hz：
+ *   泵转速 4000 RPM → 1X ≈ 67 Hz → 范围建议 50-90 Hz
+ *
+ * 注意：SAMPLE_RATE_HZ 必须 ≥ 1X_max × 3（覆盖 3X 谐波），
+ *       当前 200Hz 仅支持最高 ~4000 RPM 的泵检测 2X。
+ *       若泵转速 > 4000 RPM，需同步增大 FFT_SIZE/SAMPLE_RATE_HZ 宏并重新编译。
+ */
 #define PUMP_DIAG_CONFIG_DEFAULT { \
     .fft_size = FFT_SIZE, \
     .sample_rate_hz = SAMPLE_RATE_HZ, \
-    .rpm_1x_min_hz = 10.0f, \
-    .rpm_1x_max_hz = 60.0f, \
+    .rpm_1x_min_hz = 8.0f, \
+    .rpm_1x_max_hz = 120.0f, \
     .dry_run_energy = 500.0f, \
     .cavitation_hf_ratio = 0.40f, \
     .misalignment_2x1x_ratio = 0.50f, \
@@ -71,6 +83,7 @@ typedef struct {
     .bearing_freq_multiplier = 4.0f, \
     .bearing_amp_ratio = 0.20f, \
     .harmonic_tolerance_hz = 2.0f, \
+    .peak_prominence_min = 3.0f, \
 }
 
 /* ==================== API 函数 ==================== */
