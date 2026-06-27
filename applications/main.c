@@ -527,8 +527,10 @@ static void vib_monitor_thread_entry(void *parameter)
     /* I2C 连续失败退避阈值：超过此次数后加长延时避免死循环 */
   //  #define I2C_FAIL_BACKOFF     10
 
-    /* 初始化 CMSIS-DSP FFT 引擎（仅首次） */
-    fft_analysis_init();
+    /* 初始化 CMSIS-DSP FFT 引擎（默认诊断配置，适配 900~3600 RPM 通用水泵）
+     * 若需适配微型水泵（5000+ RPM），将 rpm_1x_min_hz/rpm_1x_max_hz 加大，
+     * 并同步调整 FFT_SIZE/SAMPLE_RATE_HZ 宏后重新编译。 */
+    fft_analysis_init(NULL);   /* NULL → 使用 PUMP_DIAG_CONFIG_DEFAULT */
 
     while (1)
     {

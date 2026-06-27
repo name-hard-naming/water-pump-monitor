@@ -30,28 +30,21 @@
 #define DBG_LVL DBG_LOG
 #include <rtdbg.h>
 
-/* ==================== FFT 参数 ==================== */
-#define FFT_SIZE        256
-#define SAMPLE_RATE_HZ  200.0f
-#define FREQ_RESOLUTION (SAMPLE_RATE_HZ / FFT_SIZE)   /* 0.78 Hz */
+/* ==================== 运行时配置（由 fft_analysis_init 设置） ==================== */
+static pump_diag_config_t g_diag_config;
 
-/* 用于检测 1X 峰的最小/最大频率范围（对应常见水泵转速 900~3600 RPM） */
-#define RPM_1X_MIN_HZ   10.0f    /* 600 RPM  — 四极电机降速 */
-#define RPM_1X_MAX_HZ   60.0f    /* 3600 RPM — 二极电机 */
+/* 辅助宏：从配置读取，代码可读性优于处处 g_diag_config.xxx */
+#define FREQ_RESOLUTION (g_diag_config.sample_rate_hz / g_diag_config.fft_size)
 
-/* 谐波搜索容差（Hz） */
-#define HARMONIC_TOLERANCE  2.0f
-
-/* 故障判定阈值 */
-#define DRY_RUN_ENERGY_THRESHOLD   500.0f    /* 综合能量低于此值 → 空转 */
-#define CAVITATION_HF_RATIO        0.40f     /* 高频能量占比 > 40% → 汽蚀 */
-#define MISALIGNMENT_2X1X_RATIO    0.50f     /* 2X/1X > 0.5 → 不对中 */
-#define IMBALANCE_2X1X_RATIO_MAX   0.30f     /* 2X/1X < 0.3 → 不平衡 */
+/* ponytail: 保持静态缓冲区大小用编译期 FFT_SIZE 宏，CMSIS-DSP RFFT
+   实例大小编译期固定，运行时动态切换需重新调 init 且需动态分配缓冲区。 */
+#define FFT_BUF_SIZE (FFT_SIZE * 2)
+#define MAG_BUF_SIZE (FFT_SIZE / 2)
 
 /* ==================== 全局 FFT 缓冲区（静态分配，节省栈空间） ==================== */
-static float32_t g_fft_input[FFT_SIZE * 2];      /* RFFT 输入: real+imag 交替 */
-static float32_t g_fft_output[FFT_SIZE];          /* RFFT 输出: 频域复数对 */
-static float32_t g_magnitude[FFT_SIZE / 2];       /* 幅度谱（仅正频率） */
+static float32_t g_fft_input[FFT_BUF_SIZE];         /* RFFT 输入: real+imag 交替 */
+static float32_t g_fft_output[FFT_SIZE];             /* RFFT 输出: 频域复数对 */
+static float32_t g_magnitude[MAG_BUF_SIZE];          /* 幅度谱（仅正频率） */
 static arm_rfft_fast_instance_f32 g_fft_instance;
 
 static int g_fft_initialized = 0;
@@ -68,8 +61,12 @@ static int fft_ensure_init(void)
         return -1;
     }
     g_fft_initialized = 1;
-    LOG_I("FFT engine ready: size=%d, fs=%.0fHz, res=%.2fHz",
-          FFT_SIZE, SAMPLE_RATE_HZ, FREQ_RESOLUTION);
+    LOG_I("FFT engine ready: size=%d, fs=%.0fHz, res=%.2fHz, "
+          "1X range=%.0f-%.0fHz",
+          FFT_SIZE, (double)g_diag_config.sample_rate_hz,
+          (double)FREQ_RESOLUTION,
+          (double)g_diag_config.rpm_1x_min_hz,
+          (double)g_diag_config.rpm_1x_max_hz);
     return 0;
 }
 
@@ -135,8 +132,9 @@ static int find_peak_bin(const float32_t *mag, uint32_t bins,
                          float freq_min, float freq_max,
                          float32_t *peak_amplitude)
 {
-    int    bin_min   = (int)(freq_min / FREQ_RESOLUTION);
-    int    bin_max   = (int)(freq_max / FREQ_RESOLUTION);
+    float   res       = FREQ_RESOLUTION;
+    int     bin_min   = (int)(freq_min / res);
+    int     bin_max   = (int)(freq_max / res);
     if (bin_min < 1)         bin_min = 1;           /* 跳过 DC */
     if (bin_max >= (int)bins) bin_max = (int)bins - 1;
     if (bin_min >= bin_max)  return -1;
@@ -164,8 +162,9 @@ static int find_peak_bin(const float32_t *mag, uint32_t bins,
 static float32_t band_energy(const float32_t *mag, uint32_t bins,
                              float freq_low, float freq_high)
 {
-    int bin_low  = (int)(freq_low  / FREQ_RESOLUTION);
-    int bin_high = (int)(freq_high / FREQ_RESOLUTION);
+    float res      = FREQ_RESOLUTION;
+    int   bin_low  = (int)(freq_low  / res);
+    int   bin_high = (int)(freq_high / res);
     if (bin_low  < 0)        bin_low  = 0;
     if (bin_high >= (int)bins) bin_high = (int)bins - 1;
     if (bin_low >= bin_high) return 0.0f;
@@ -193,49 +192,53 @@ static float32_t band_energy(const float32_t *mag, uint32_t bins,
  */
 static pump_fault_type_t classify_fault(const float32_t *mag, uint32_t bins)
 {
-    /* ── 1. 总能量 ── */
-    float32_t total_energy = band_energy(mag, bins, 0.0f, SAMPLE_RATE_HZ / 2.0f);
+    float fs           = g_diag_config.sample_rate_hz;
+    float nyquist      = fs / 2.0f;
+    float hf_start     = fs / 4.0f;    /* 高频起始 = Fs/4 */
 
-    if (total_energy < DRY_RUN_ENERGY_THRESHOLD) {
+    /* ── 1. 总能量 ── */
+    float32_t total_energy = band_energy(mag, bins, 0.0f, nyquist);
+    float     dry_run_thr  = g_diag_config.dry_run_energy;
+
+    if (total_energy < dry_run_thr) {
         LOG_I("[FFT] Total energy=%.1f < %.1f → DRY_RUN",
-              (double)total_energy, (double)DRY_RUN_ENERGY_THRESHOLD);
+              (double)total_energy, (double)dry_run_thr);
         return PUMP_FAULT_DRY_RUN;
     }
 
     /* ── 2. 找 1X 基频峰 ── */
     float32_t peak1_amp = 0.0f;
-    int peak1_bin = find_peak_bin(mag, bins,
-                                  RPM_1X_MIN_HZ, RPM_1X_MAX_HZ,
-                                  &peak1_amp);
+    float     rpm_min   = g_diag_config.rpm_1x_min_hz;
+    float     rpm_max   = g_diag_config.rpm_1x_max_hz;
+    int peak1_bin = find_peak_bin(mag, bins, rpm_min, rpm_max, &peak1_amp);
     if (peak1_bin < 0) {
         LOG_W("[FFT] No dominant peak found in %.0f-%.0f Hz range → NORMAL",
-              (double)RPM_1X_MIN_HZ, (double)RPM_1X_MAX_HZ);
+              (double)rpm_min, (double)rpm_max);
         return PUMP_FAULT_NONE;
     }
 
     float peak1_freq = peak1_bin * FREQ_RESOLUTION;
+    float tol        = g_diag_config.harmonic_tolerance_hz;
 
     /* ── 3. 找 2X 谐波 ── */
     float32_t peak2_amp = 0.0f;
     float target_2x = peak1_freq * 2.0f;
     int peak2_bin = find_peak_bin(mag, bins,
-                                  target_2x - HARMONIC_TOLERANCE,
-                                  target_2x + HARMONIC_TOLERANCE,
+                                  target_2x - tol,
+                                  target_2x + tol,
                                   &peak2_amp);
 
     /* ── 4. 找 3X 谐波 ── */
     float32_t peak3_amp = 0.0f;
     float target_3x = peak1_freq * 3.0f;
     int peak3_bin = find_peak_bin(mag, bins,
-                                  target_3x - HARMONIC_TOLERANCE * 1.5f,
-                                  target_3x + HARMONIC_TOLERANCE * 1.5f,
+                                  target_3x - tol * 1.5f,
+                                  target_3x + tol * 1.5f,
                                   &peak3_amp);
 
     /* ── 5. 高频能量分析 ── */
-    float32_t hf_energy = band_energy(mag, bins,
-                                      SAMPLE_RATE_HZ / 4.0f,     /* 50Hz */
-                                      SAMPLE_RATE_HZ / 2.0f);    /* 100Hz */
-    float32_t hf_ratio = hf_energy / total_energy;
+    float32_t hf_energy = band_energy(mag, bins, hf_start, nyquist);
+    float32_t hf_ratio  = hf_energy / total_energy;
 
     /* ── 6. 归一化谐波比 ── */
     float32_t ratio_2x_1x = (peak2_bin >= 0 && peak1_amp > 0.0f)
@@ -255,34 +258,38 @@ static pump_fault_type_t classify_fault(const float32_t *mag, uint32_t bins)
     /* ── 7. 分类判定（优先级从高到低） ── */
 
     /* 7a. 汽蚀：宽频高频噪声 */
-    if (hf_ratio > CAVITATION_HF_RATIO) {
+    float cav_thr = g_diag_config.cavitation_hf_ratio;
+    if (hf_ratio > cav_thr) {
         LOG_I("[FFT] HF ratio %.2f > %.2f → CAVITATION",
-              (double)hf_ratio, (double)CAVITATION_HF_RATIO);
+              (double)hf_ratio, (double)cav_thr);
         return PUMP_FAULT_CAVITATION;
     }
 
-    /* 7b. 不对中：2X 峰显著 (2X/1X > 0.5) */
-    if (ratio_2x_1x > MISALIGNMENT_2X1X_RATIO) {
+    /* 7b. 不对中：2X 峰显著 */
+    float mis_thr = g_diag_config.misalignment_2x1x_ratio;
+    if (ratio_2x_1x > mis_thr) {
         LOG_I("[FFT] 2X/1X ratio %.2f > %.2f → MISALIGNMENT",
-              (double)ratio_2x_1x, (double)MISALIGNMENT_2X1X_RATIO);
+              (double)ratio_2x_1x, (double)mis_thr);
         return PUMP_FAULT_MISALIGNMENT;
     }
 
-    /* 7c. 不平衡：1X 主导，2X 很小 (2X/1X < 0.3) */
-    if (ratio_2x_1x < IMBALANCE_2X1X_RATIO_MAX) {
+    /* 7c. 不平衡：1X 主导，2X 很小 */
+    float imb_max = g_diag_config.imbalance_2x1x_max;
+    if (ratio_2x_1x < imb_max) {
         LOG_I("[FFT] 2X/1X ratio %.2f < %.2f → IMBALANCE (1X dominant)",
-              (double)ratio_2x_1x, (double)IMBALANCE_2X1X_RATIO_MAX);
+              (double)ratio_2x_1x, (double)imb_max);
         return PUMP_FAULT_IMBALANCE;
     }
 
-    /* 7d. 轴承故障：高频离散峰（超过 4× 1X 的显著峰） */
+    /* 7d. 轴承故障：高频离散峰 */
     {
+        float     bearing_start = peak1_freq * g_diag_config.bearing_freq_multiplier;
+        float     bearing_amp_thr = g_diag_config.bearing_amp_ratio;
         float32_t bearing_amp;
         int bearing_bin = find_peak_bin(mag, bins,
-                                        peak1_freq * 4.0f,
-                                        SAMPLE_RATE_HZ / 2.0f,
+                                        bearing_start, nyquist,
                                         &bearing_amp);
-        if (bearing_bin >= 0 && bearing_amp > peak1_amp * 0.2f) {
+        if (bearing_bin >= 0 && bearing_amp > peak1_amp * bearing_amp_thr) {
             LOG_I("[FFT] Bearing freq peak at %.1fHz (amp=%.1f) → BEARING",
                   (double)(bearing_bin * FREQ_RESOLUTION), (double)bearing_amp);
             return PUMP_FAULT_BEARING;
@@ -297,11 +304,18 @@ static pump_fault_type_t classify_fault(const float32_t *mag, uint32_t bins)
 /* ==================== 公共 API ==================== */
 
 /**
- * @brief  初始化 FFT 分析引擎
+ * @brief  初始化 FFT 分析引擎并注册诊断配置
+ * @param  config  诊断配置指针（NULL 则使用 PUMP_DIAG_CONFIG_DEFAULT）
  * @return 0 成功，-1 失败
  */
-int fft_analysis_init(void)
+int fft_analysis_init(const pump_diag_config_t *config)
 {
+    if (config) {
+        g_diag_config = *config;
+    } else {
+        pump_diag_config_t defaults = PUMP_DIAG_CONFIG_DEFAULT;
+        g_diag_config = defaults;
+    }
     return fft_ensure_init();
 }
 
@@ -354,7 +368,8 @@ pump_fault_type_t fft_analyze(const float32_t *samples_x,
     if (rpm_estimated) {
         float32_t peak_amp;
         int peak_bin = find_peak_bin(g_magnitude, FFT_SIZE / 2,
-                                     RPM_1X_MIN_HZ, RPM_1X_MAX_HZ,
+                                     g_diag_config.rpm_1x_min_hz,
+                                     g_diag_config.rpm_1x_max_hz,
                                      &peak_amp);
         if (peak_bin > 0) {
             *rpm_estimated = peak_bin * FREQ_RESOLUTION * 60.0f;  /* Hz → RPM */
@@ -389,7 +404,7 @@ const char *fft_fault_name(pump_fault_type_t fault)
 /* 手动触发 FFT 测试命令 */
 static int cmd_fft_test(int argc, char **argv)
 {
-    if (fft_ensure_init() != 0) {
+    if (fft_analysis_init(NULL) != 0) {
         rt_kprintf("FFT init failed\n");
         return -1;
     }

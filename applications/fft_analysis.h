@@ -12,7 +12,7 @@
 extern "C" {
 #endif
 
-/* ==================== FFT 参数 ==================== */
+/* ==================== FFT 参数（编译期常量） ==================== */
 #define FFT_SIZE        256
 #define SAMPLE_RATE_HZ  200.0f
 #define FFT_COLLECT_MS  1280   /* 256 samples × 5ms */
@@ -27,13 +27,68 @@ typedef enum {
     PUMP_FAULT_BEARING      = 5,   /* 轴承故障 */
 } pump_fault_type_t;
 
+/* ==================== 水泵诊断配置 ==================== */
+/*
+ * 所有水泵相关的物理参数集中于此结构体，适配不同泵型只需修改配置值。
+ *
+ * 注意：fft_size 和 sample_rate_hz 的改变需要重新编译，因为
+ *       静态缓冲区大小和 CMSIS-DSP RFFT 实例依赖编译期 FFT_SIZE 宏。
+ *       若需运行时切换，需同时修改 FFT_SIZE/SAMPLE_RATE_HZ 宏并重新编译。
+ */
+typedef struct {
+    /* ── FFT 采样参数 ── */
+    uint16_t fft_size;           /* FFT 点数（与 FFT_SIZE 宏保持一致） */
+    float    sample_rate_hz;     /* 采样率 Hz（与 SAMPLE_RATE_HZ 宏保持一致） */
+
+    /* ── 转速搜索范围 ── */
+    float    rpm_1x_min_hz;      /* 1X 基频搜索下限 Hz（如 600 RPM → 10 Hz） */
+    float    rpm_1x_max_hz;      /* 1X 基频搜索上限 Hz（如 3600 RPM → 60 Hz） */
+
+    /* ── 故障判定阈值 ── */
+    float    dry_run_energy;         /* 空转：综合能量低于此值 */
+    float    cavitation_hf_ratio;    /* 汽蚀：高频能量占比 > 此值 */
+    float    misalignment_2x1x_ratio; /* 不对中：2X/1X > 此值 */
+    float    imbalance_2x1x_max;      /* 不平衡：2X/1X < 此值 */
+
+    /* ── 轴承故障检测 ── */
+    float    bearing_freq_multiplier; /* 轴承搜索起始 = 1X × N（默认 4.0） */
+    float    bearing_amp_ratio;       /* 轴承峰 > 1X峰 × 此比例（默认 0.2） */
+
+    /* ── 谐波搜索容差 ── */
+    float    harmonic_tolerance_hz;   /* 谐波匹配容差 Hz（默认 2.0） */
+} pump_diag_config_t;
+
+/* 默认配置 — 向后兼容旧行为（900~3600 RPM 通用水泵） */
+#define PUMP_DIAG_CONFIG_DEFAULT { \
+    .fft_size = FFT_SIZE, \
+    .sample_rate_hz = SAMPLE_RATE_HZ, \
+    .rpm_1x_min_hz = 10.0f, \
+    .rpm_1x_max_hz = 60.0f, \
+    .dry_run_energy = 500.0f, \
+    .cavitation_hf_ratio = 0.40f, \
+    .misalignment_2x1x_ratio = 0.50f, \
+    .imbalance_2x1x_max = 0.30f, \
+    .bearing_freq_multiplier = 4.0f, \
+    .bearing_amp_ratio = 0.20f, \
+    .harmonic_tolerance_hz = 2.0f, \
+}
+
 /* ==================== API 函数 ==================== */
 
 /**
- * @brief 初始化 FFT 分析引擎（初始化 CMSIS-DSP RFFT 实例）
+ * @brief 初始化 FFT 分析引擎（注册配置 + 初始化 CMSIS-DSP RFFT 实例）
+ *
+ * @param config  水泵诊断配置指针（可为 NULL，将使用 PUMP_DIAG_CONFIG_DEFAULT）
+ *                config 内容被拷贝到内部静态存储，调用后可释放。
  * @return 0 成功，-1 失败
+ *
+ * 示例 — 5V 微型水泵（~8000 RPM）：
+ *   pump_diag_config_t cfg = PUMP_DIAG_CONFIG_DEFAULT;
+ *   cfg.rpm_1x_min_hz = 80.0f;
+ *   cfg.rpm_1x_max_hz = 250.0f;
+ *   fft_analysis_init(&cfg);
  */
-int fft_analysis_init(void);
+int fft_analysis_init(const pump_diag_config_t *config);
 
 /**
  * @brief 对三轴振动数据执行 FFT 并判定故障类型
