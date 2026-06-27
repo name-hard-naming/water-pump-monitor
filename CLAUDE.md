@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Repository & Terminology
 
-PUMP-1 is a git repository. The other two subdirectories in the workspace (`ESP32S3/`, `index.html/`) are NOT git repos.
+PUMP-1 是一个独立的 git 仓库。工作区内 `ESP32S3/` 和 `index.html/` 也分别是独立的 git 仓库（三者当前都在 `touch1` 分支）。
 
 | Term | Refers to |
 |---|---|
@@ -12,7 +12,7 @@ PUMP-1 is a git repository. The other two subdirectories in the workspace (`ESP3
 | **联网端 / 联网项目** | ESP32S3 (ESP32-S3 + ESP-IDF/PlatformIO, not in git) |
 | **网页端** | index.html (web dashboard, not in git) |
 
-- Current branch: `more_thread`
+- Current branch: `touch1`
 - No remote configured
 
 ### Git Policy
@@ -40,7 +40,7 @@ PUMP-1 is an RT-Thread RTOS embedded project running on an STM32F407ZG (Cortex-M
 
 ### SPI Inter-MCU Link
 
-Full-duplex SPI1 between STM32 (master) and ESP32-S3 (slave). Currently **disabled** in the main loop (`spi_communicate()` is commented out).
+Full-duplex SPI1 between STM32 (master) and ESP32-S3 (slave). **已启用** — `spi_communicate()` 在每个传感器线程中每 500ms 调用一次，发送 55 字节传感器帧并接收控制命令。
 
 ## Build System
 
@@ -136,25 +136,54 @@ OneWire bit-banging uses `rt_hw_us_delay()` without disabling interrupts, so hig
 
 ## SPI Protocol
 
-Fixed 16-byte binary frames, full-duplex:
+Fixed 55-byte binary frames, full-duplex.（详见 `spi_sender.h`）
 
 **Master→Slave (`pump_frame_t`):**
-```
-head(2B)=0xAA55 | acc_x(2B) | acc_y(2B) | acc_z(2B) | sq_sum(4B) | alarm(1B) | pump_state(1B) | tail(2B)=0x55AA
-```
+
+| 偏移 | 字段 | 字节 | 说明 |
+|------|------|------|------|
+| 0 | head | 2 | 0xAA55 |
+| 2 | acc_x/y/z | 6 | 三轴加速度 |
+| 8 | sq_sum | 4 | 加速度平方和（振动幅值） |
+| 12 | temp | 2 | 温度 0.1°C |
+| 14 | current_ma | 2 | 电流 mA |
+| 16 | voltage_mv | 2 | 电压 mV |
+| 18 | power_mw | 2 | 功率 mW |
+| 20 | alarm_reason | 1 | 位标志：0x01=振动,0x02=温度,0x04=电流,0x08=本地停止 |
+| 21 | sensor_fault | 1 | 位标志：0x01=MPU6050,0x02=DS18B20,0x04=INA219 |
+| 22 | pump_state | 1 | bit7=复位通知 |
+| 23 | fault_type | 1 | FFT 诊断故障类型 |
+| 24 | runtime_seconds | 4 | 运行时间 |
+| 28 | fault_cnt_* (5个) | 10 | 不平衡/不对中/汽蚀/空转/轴承 故障次数 |
+| 38 | alarm_cnt_* (2个) | 4 | 振动/温度 报警次数 |
+| 42 | vib_threshold | 4 | 当前振动阈值 |
+| 46 | cur_threshold | 2 | 当前电流阈值 mA |
+| 48 | temp_threshold | 4 | 当前温度阈值 0.1°C |
+| 52 | threshold_modified | 1 | 阈值已被修改标志 |
+| 53 | tail | 2 | 0x55AA |
 
 **Slave→Master (`slave_ctrl_frame_t`):**
-```
-head(2B)=0x55AA | cmd(1B) | reserve(13B)
-```
-- `cmd`: 0x01 = start pump, 0x00 = stop pump
 
-**Alarm status codes:**
-- `0` = normal
-- `1` = vibration abnormal
-- `2` = sensor init failure
-- `3` = sensor read failure
-- Bit7 of `pump_state` = reset notification flag (ESP32-S3 resets pump_cmd to 1)
+| 偏移 | 字段 | 字节 | 说明 |
+|------|------|------|------|
+| 0 | head | 2 | 0x55AA |
+| 2 | cmd | 1 | 0x01=启动, 0x00=停止, 0x10=WiFi成功, 0x11=WiFi认证失败, 0x12=WiFi格式错误 |
+| 3 | sub_cmd | 1 | 0x20=阈值更新 |
+| 4 | vib_threshold | 4 | 网页端设定的振动阈值 |
+| 8 | cur_threshold | 2 | 网页端设定的电流阈值 mA |
+| 10 | temp_threshold | 4 | 网页端设定的温度阈值 0.1°C |
+| 14 | reserve | 39 | 填充 |
+| 53 | tail | 2 | 0xAA55 |
+
+**WiFi 配置帧 (`wifi_config_frame_t`):** head=0xA55A，载荷格式 `SSID\0Password`。
+
+### 报警状态码
+
+- `0` = 正常
+- `1` = 振动异常
+- `2` = 传感器初始化失败
+- `3` = 传感器读取失败
+- Bit7 of `pump_state` = 复位通知标志（ESP32-S3 将 pump_cmd 重置为 1）
 
 ## Pin Assignments
 
