@@ -182,6 +182,9 @@
                     <button id="btnThreshold" class="btn btn-config" onclick="togglePanel('thresholdPanel')">
                         <i class="fas fa-sliders-h"></i> 阈值设置
                     </button>
+                    <button id="btnFFTCfg" class="btn btn-config" onclick="togglePanel('fftCfgPanel')">
+                        <i class="fas fa-wave-square"></i> FFT配置
+                    </button>
                     <button id="btnWiFi" class="btn btn-config" onclick="togglePanel('wifiPanel')">
                         <i class="fas fa-wifi"></i> WiFi设置
                     </button>
@@ -239,6 +242,28 @@
             <button class="btn-submit" onclick="submitWiFi()"><i class="fas fa-check"></i> 应用</button>
             <button class="btn-cancel" onclick="hidePanel('wifiPanel')">取消</button>
             <div class="config-status" id="wifiStatus"></div>
+        </div>
+
+        <!-- ====== FFT 诊断配置面板 ====== -->
+        <div class="config-panel" id="fftCfgPanel">
+            <h3><i class="fas fa-wave-square"></i> FFT 诊断配置</h3>
+            <div style="font-size:0.8rem;color:#888;margin-bottom:8px;">适配不同转速水泵：修改1X基频搜索范围。频率(Hz)=转速(RPM)/60</div>
+            <div class="config-row">
+                <div class="config-field">
+                    <label>1X 基频下限 (Hz) — 对应最低转速</label>
+                    <input type="number" id="fftRpmMin" placeholder="8.0" min="1" max="500" step="0.1">
+                    <span class="hint">当前: <b id="fftRpmMinCur">---</b> Hz (≈ <b id="fftRpmMinRPM">---</b> RPM)</span>
+                </div>
+                <div class="config-field">
+                    <label>1X 基频上限 (Hz) — 对应最高转速</label>
+                    <input type="number" id="fftRpmMax" placeholder="120.0" min="1" max="500" step="0.1">
+                    <span class="hint">当前: <b id="fftRpmMaxCur">---</b> Hz (≈ <b id="fftRpmMaxRPM">---</b> RPM)</span>
+                </div>
+            </div>
+            <div style="font-size:0.75rem;color:#888;margin:4px 0;">例：额定3000RPM → 1X=50Hz，设45~55Hz；额定8000RPM → 1X≈133Hz，设80~250Hz</div>
+            <button class="btn-submit" onclick="submitFFTConfig()"><i class="fas fa-check"></i> 应用</button>
+            <button class="btn-cancel" onclick="hidePanel('fftCfgPanel')">取消</button>
+            <div class="config-status" id="fftCfgStatus"></div>
         </div>
 
         <!-- ====== 第一行：设备状态 | 三轴加速度值 | 温度 | 电参数 ====== -->
@@ -315,6 +340,9 @@
                         <span>设备已运行: <b id="runtimeDisplay" style="color:#2ed573;">--h--m--s</b></span><br>
                         <span>FFT诊断: <b id="faultNameDisplay" style="color:#ffa502;">正常</b></span>
                     </div>
+                </div>
+                <div id="maintBanner" style="display:none; margin-top:8px; padding:8px 14px; background:#4A3500; border-left:3px solid #ffa502; border-radius:4px; font-size:0.9rem; color:#ffa502; font-weight:500;">
+                    <i class="fas fa-tools"></i> <span id="maintText"></span>
                 </div>
             </div>
         </div>
@@ -408,6 +436,11 @@
             temp_dc: 270
         };
 
+        let currentFFTConfig = {
+            rpm_min: 80,    /* ×10 Hz, default 8.0 Hz */
+            rpm_max: 1200   /* ×10 Hz, default 120.0 Hz */
+        };
+
         let statusChart, vibWaveChart, curWaveChart, tempWaveChart;
         const maxDataPoints = 50;
         const waveData = { x: [], y: [], z: [], temp: [], cur: [] };
@@ -488,6 +521,7 @@
             document.getElementById('runtimeDisplay').textContent = '--h--m--s';
             document.getElementById('faultNameDisplay').textContent = '正常';
             document.getElementById('faultNameDisplay').style.color = '#2ed573';
+            document.getElementById('maintBanner').style.display = 'none';
         }
 
         function setEspOnline(online) {
@@ -658,11 +692,20 @@
 
             /* ── 设备状态饼图 ── */
             let status = data.status || '未知';
+            let stopReason = data.stop_reason || '';
             let color = '#ffa502'; let stateText = status;
-            if (status.includes('故障')) { color = '#ff4757'; stateText = '⚠️ 故障报警'; }
-            else if (status.includes('运行')) { color = '#2ed573'; stateText = '✅ 运行中'; }
-            else if (status.includes('停止')) { color = '#a4b0be'; stateText = '⏹️ 已停止'; }
-            else if (status.includes('传感器')) { color = '#ffa502'; stateText = '⚠️ ' + status; }
+            /* 用户主动停止（远程/本地）优先显示"已停止"，避免误显"故障报警" */
+            if (stopReason === '远程控制停止' || stopReason === '本地按钮停止') {
+                color = '#a4b0be'; stateText = '⏹️ 已停止';
+            } else if (status.includes('故障')) {
+                color = '#ff4757'; stateText = '⚠️ 故障报警';
+            } else if (status.includes('运行')) {
+                color = '#2ed573'; stateText = '✅ 运行中';
+            } else if (status.includes('停止')) {
+                color = '#a4b0be'; stateText = '⏹️ 已停止';
+            } else if (status.includes('传感器')) {
+                color = '#ffa502'; stateText = '⚠️ ' + status;
+            }
 
             statusChart.setOption({ series: [{ data: [{ value: 1, name: stateText }], itemStyle: { color: color } }] });
 
@@ -675,6 +718,18 @@
                 document.getElementById('thrVibCur').textContent = data.vib_threshold;
                 document.getElementById('thrCurCur').textContent = ((data.cur_threshold ?? 200) / 1000).toFixed(3);
                 document.getElementById('thrTempCur').textContent = ((data.temp_threshold ?? 270) / 10).toFixed(1);
+            }
+
+            /* ── 更新当前 FFT 配置（从MQTT数据） ── */
+            if (data.rpm_1x_min_hz !== undefined) {
+                currentFFTConfig.rpm_min = data.rpm_1x_min_hz;
+                currentFFTConfig.rpm_max = data.rpm_1x_max_hz;
+                let rpmMinHz = (data.rpm_1x_min_hz / 10).toFixed(1);
+                let rpmMaxHz = (data.rpm_1x_max_hz / 10).toFixed(1);
+                document.getElementById('fftRpmMinCur').textContent = rpmMinHz;
+                document.getElementById('fftRpmMaxCur').textContent = rpmMaxHz;
+                document.getElementById('fftRpmMinRPM').textContent = Math.round(rpmMinHz * 60);
+                document.getElementById('fftRpmMaxRPM').textContent = Math.round(rpmMaxHz * 60);
             }
 
             /* ── 温度卡片 ── */
@@ -742,10 +797,13 @@
                 reasonEl.style.color = '#ff4757';
             } else if (stopReason) {
                 reasonEl.textContent = '停机原因: ' + stopReason;
-                reasonEl.style.color = '#ffa502';
-            } else if (status.includes('停止') || status.includes('故障')) {
+                reasonEl.style.color = (stopReason === '传感器报警停机') ? '#ff4757' : '#ffa502';
+            } else if (status.includes('停止')) {
                 reasonEl.textContent = '停机原因: 远程控制停止';
                 reasonEl.style.color = '#ffa502';
+            } else if (status.includes('故障')) {
+                reasonEl.textContent = '停机原因: 传感器报警停机';
+                reasonEl.style.color = '#ff4757';
             } else {
                 reasonEl.textContent = '';
             }
@@ -764,13 +822,36 @@
             }
 
             /* ── 故障统计更新 ── */
-            document.getElementById('fcImbalance').textContent = data.fc_imbalance ?? 0;
-            document.getElementById('fcMisalign').textContent = data.fc_misalign ?? 0;
-            document.getElementById('fcCavitation').textContent = data.fc_cavitation ?? 0;
-            document.getElementById('fcDryrun').textContent = data.fc_dryrun ?? 0;
-            document.getElementById('fcBearing').textContent = data.fc_bearing ?? 0;
+            let fcImb = data.fc_imbalance ?? 0;
+            let fcMis = data.fc_misalign ?? 0;
+            let fcCav = data.fc_cavitation ?? 0;
+            let fcDry = data.fc_dryrun ?? 0;
+            let fcBrg = data.fc_bearing ?? 0;
+            document.getElementById('fcImbalance').textContent = fcImb;
+            document.getElementById('fcMisalign').textContent = fcMis;
+            document.getElementById('fcCavitation').textContent = fcCav;
+            document.getElementById('fcDryrun').textContent = fcDry;
+            document.getElementById('fcBearing').textContent = fcBrg;
             document.getElementById('acVib').textContent = data.ac_vib ?? 0;
             document.getElementById('acTemp').textContent = data.ac_temp ?? 0;
+
+            /* ── 维修建议：故障次数 ≥ 10 时显示 ── */
+            const MAINT_THRESHOLD = 10;
+            let maintSuggestions = [];
+            if (fcImb >= MAINT_THRESHOLD) maintSuggestions.push({ cnt: fcImb, text: '建议检查叶轮平衡' });
+            if (fcMis >= MAINT_THRESHOLD) maintSuggestions.push({ cnt: fcMis, text: '建议检查联轴器对中' });
+            if (fcCav >= MAINT_THRESHOLD) maintSuggestions.push({ cnt: fcCav, text: '建议检查进口压力/液位' });
+            if (fcDry >= MAINT_THRESHOLD) maintSuggestions.push({ cnt: fcDry, text: '建议检查供水管路' });
+            if (fcBrg >= MAINT_THRESHOLD) maintSuggestions.push({ cnt: fcBrg, text: '建议维修/更换轴承' });
+            let maintBanner = document.getElementById('maintBanner');
+            if (maintSuggestions.length > 0) {
+                maintSuggestions.sort((a, b) => b.cnt - a.cnt);
+                document.getElementById('maintText').textContent = maintSuggestions[0].text
+                    + ' (累计 ' + maintSuggestions[0].cnt + ' 次)';
+                maintBanner.style.display = 'block';
+            } else {
+                maintBanner.style.display = 'none';
+            }
 
             /* ── 运行时间 ── */
             let rt = data.runtime_s ?? 0;
@@ -805,6 +886,13 @@
                 document.getElementById('thrTemp').value = (currentThresholds.temp_dc / 10).toFixed(1);
                 document.getElementById('thrStatus').textContent = '';
                 document.getElementById('thrStatus').style.color = '#a4b0be';
+            }
+            /* 如果打开 FFT 配置面板，用当前值预填输入框 */
+            if (panelId === 'fftCfgPanel' && panel.classList.contains('active')) {
+                document.getElementById('fftRpmMin').value = (currentFFTConfig.rpm_min / 10).toFixed(1);
+                document.getElementById('fftRpmMax').value = (currentFFTConfig.rpm_max / 10).toFixed(1);
+                document.getElementById('fftCfgStatus').textContent = '';
+                document.getElementById('fftCfgStatus').style.color = '#a4b0be';
             }
             if (panelId === 'wifiPanel' && panel.classList.contains('active')) {
                 document.getElementById('wifiSSID').value = '';
@@ -864,6 +952,52 @@
                 }
             });
             console.log('[Threshold] Publishing:', payload);
+        }
+
+        /* ==================== 提交FFT配置到ESP32S3 ==================== */
+        function submitFFTConfig() {
+            const statusEl = document.getElementById('fftCfgStatus');
+            if (!mqttClient || !mqttClient.connected) {
+                statusEl.textContent = 'MQTT未连接，无法提交';
+                statusEl.style.color = '#ff4757';
+                return;
+            }
+            const rpmMinHz = parseFloat(document.getElementById('fftRpmMin').value);
+            const rpmMaxHz = parseFloat(document.getElementById('fftRpmMax').value);
+
+            if (isNaN(rpmMinHz) || rpmMinHz < 0.1 || rpmMinHz > 500) {
+                statusEl.textContent = '1X下限范围: 0.1 ~ 500 Hz';
+                statusEl.style.color = '#ffa502'; return;
+            }
+            if (isNaN(rpmMaxHz) || rpmMaxHz < 0.1 || rpmMaxHz > 500) {
+                statusEl.textContent = '1X上限范围: 0.1 ~ 500 Hz';
+                statusEl.style.color = '#ffa502'; return;
+            }
+            if (rpmMinHz >= rpmMaxHz) {
+                statusEl.textContent = '下限必须小于上限';
+                statusEl.style.color = '#ffa502'; return;
+            }
+
+            /* 转换为 ×10 Hz 整数（与 SPI 帧格式一致） */
+            const rpm_min_raw = Math.round(rpmMinHz * 10);
+            const rpm_max_raw = Math.round(rpmMaxHz * 10);
+
+            const payload = JSON.stringify({
+                rpm_1x_min_hz: rpm_min_raw,
+                rpm_1x_max_hz: rpm_max_raw
+            });
+
+            mqttClient.publish(THRESHOLD_TOPIC, payload, { qos: 1 }, (err) => {
+                if (err) {
+                    statusEl.textContent = '发送失败: ' + err.message;
+                    statusEl.style.color = '#ff4757';
+                } else {
+                    statusEl.textContent = 'FFT配置已发送，等待主控确认...';
+                    statusEl.style.color = '#2ed573';
+                    setTimeout(() => { hidePanel('fftCfgPanel'); }, 2000);
+                }
+            });
+            console.log('[FFT-CFG] Publishing:', payload);
         }
 
         /* ==================== 提交WiFi配置到ESP32S3 ==================== */
