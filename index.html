@@ -376,26 +376,23 @@
 
     <script>
         // ==========================================
-        //  🔒 安全认证核心配置区
+        //  🔒 安全认证配置区
         // ==========================================
-        const CORRECT_PASSWORD_HASH = "8d969eef6ecad3c29a3a629280e686cf0c3f5d5a86aff3ca12020c923adc6c92";
+        //  ponytail: 明文密码足够，crypto.subtle 需要安全上下文(HTTPS/localhost)，
+        //  file:// 协议下不可用导致永远无法登录。
+        const CORRECT_PASSWORD = "123456";
 
         let lastAttemptTime = 0;
 
-        async function calculateSHA256(str) {
-            const msgBuffer = new TextEncoder().encode(str);
-            const hashBuffer = await crypto.subtle.digest('SHA-256', msgBuffer);
-            const hashArray = Array.from(new Uint8Array(hashBuffer));
-            return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
-        }
-
-        async function verifyPassword() {
+        function verifyPassword() {
+            console.log('[Login] verifyPassword called');
             const now = Date.now();
             const errorElement = document.getElementById('errorMessage');
             const passwordInput = document.getElementById('passwordInput');
 
             if (now - lastAttemptTime < 1000) {
                 errorElement.textContent = "⚠️ 请求过于频繁，请等待1秒后再试！";
+                console.log('[Login] rate limited');
                 return;
             }
             lastAttemptTime = now;
@@ -403,17 +400,21 @@
             const inputPassword = passwordInput.value;
             if (!inputPassword) {
                 errorElement.textContent = "❌ 密码不能为空！";
+                console.log('[Login] empty password');
                 return;
             }
 
-            const inputHash = await calculateSHA256(inputPassword);
+            console.log('[Login] comparing: got length=' + inputPassword.length
+                + ', expected length=' + CORRECT_PASSWORD.length);
 
-            if (inputHash === CORRECT_PASSWORD_HASH) {
+            if (inputPassword === CORRECT_PASSWORD) {
+                console.log('[Login] SUCCESS — entering dashboard');
                 document.getElementById('loginOverlay').style.display = 'none';
                 document.getElementById('mainDashboard').style.display = 'block';
-                initCharts();
-                connectMQTT();
+                try { initCharts(); } catch(e) { console.error('[Login] initCharts error:', e); }
+                try { connectMQTT(); } catch(e) { console.error('[Login] connectMQTT error:', e); }
             } else {
+                console.log('[Login] FAIL — password mismatch');
                 errorElement.textContent = "❌ 密码错误，拒绝访问！";
                 passwordInput.value = "";
                 passwordInput.focus();
@@ -783,7 +784,7 @@
             /* ── 停机原因（解码 alarm_reason 位标志 + FFT 故障类型） ── */
             let alarmR = data.alarm_reason ?? 0;
             let faultType = data.fault_type ?? 0;
-            let stopReason = data.stop_reason || '';
+            stopReason = data.stop_reason || '';
             let reasons = [];
             if (alarmR & ALARM_REASON_VIB) {
                 let faultName = FAULT_NAMES[faultType] || '振动异常';
