@@ -69,7 +69,7 @@
 #define VIB_SPI_LCD_INTERVAL     10       /* 振动线程每 10 次采样做一次 SPI+LCD（200ms） */
 #define ALARM_MIN_HOLD_TICKS     (RT_TICK_PER_SECOND * 1)       /* 报警强制持续 1s，防停泵后振动消失立即解警 */
 #define POST_CLEAR_GRACE_TICKS   (RT_TICK_PER_SECOND * 2 )  /* 解警后 2s 内不触发空转，等电流爬升并稳定 */
-#define REMOTE_CMD_COOLDOWN_TICKS (RT_TICK_PER_SECOND * 2)   /* 远程命令冷却期 2s，打破 ESP32 pump_state 反馈振荡 */
+#define REMOTE_CMD_COOLDOWN_TICKS (RT_TICK_PER_SECOND * 1)   /* 远程命令冷却期 1s，打破 ESP32 pump_state 反馈振荡 */
 
 /* ==================== 统一共享传感器数据（互斥锁保护） ==================== */
 static struct rt_mutex g_sensor_mutex;
@@ -127,6 +127,11 @@ static struct
     int16_t  cur_threshold;           /* 电流阈值 (mA) */
     int32_t  temp_threshold;          /* 温度阈值 (0.1°C) */
     uint8_t  threshold_modified;      /* 1=阈值已被用户修改 */
+
+    /* ── 可修改的 FFT 诊断配置（LCD/网页写入，vib_mon 读取） ── */
+    uint16_t fft_rpm_1x_min_hz;       /* FFT 1X基频搜索下限 (×10, Hz) */
+    uint16_t fft_rpm_1x_max_hz;       /* FFT 1X基频搜索上限 (×10, Hz) */
+    uint8_t  fft_config_modified;     /* 1=FFT配置已被用户修改 */
 } g_sensor;
 
 /* INA219 设备句柄（仅 ina219_mon 线程访问，无需锁） */
@@ -296,6 +301,25 @@ void lcd_set_thresholds(uint32_t vib, int16_t cur, int32_t temp)
                (unsigned long)vib, (int)cur, (long)temp);
 }
 
+/*
+ * LCD FFT 配置页回调：更新 FFT 转速搜索范围。
+ * rpm_min / rpm_max 单位为 ×10 Hz（如 80=8.0Hz, 1200=120.0Hz）。
+ */
+void lcd_set_fft_config(uint16_t rpm_min, uint16_t rpm_max)
+{
+    rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+    g_sensor.fft_rpm_1x_min_hz   = rpm_min;
+    g_sensor.fft_rpm_1x_max_hz   = rpm_max;
+    g_sensor.fft_config_modified  = 1;
+    rt_mutex_release(&g_sensor_mutex);
+
+    /* 运行时更新 FFT 诊断模块的 RPM 搜索范围 */
+    fft_analysis_update_rpm_range((float)rpm_min / 10.0f, (float)rpm_max / 10.0f);
+
+    rt_kprintf("[FFT-CFG] LCD set: rpm_1x_min=%u.%u Hz, rpm_1x_max=%u.%u Hz\n",
+               rpm_min / 10, rpm_min % 10, rpm_max / 10, rpm_max % 10);
+}
+
 /* ==================== SPI 通信（各传感器线程调用，SPI 互斥锁保护） ==================== */
 static void spi_communicate(void)
 {
@@ -319,6 +343,8 @@ static void spi_communicate(void)
     uint32_t recv_vib_thr = 0;
     int16_t  recv_cur_thr = 0;
     int32_t  recv_temp_thr = 0;
+    uint16_t recv_rpm_min = 0;
+    uint16_t recv_rpm_max = 0;
     uint32_t sq;
 
     /* ── 从共享状态读取传感器数据 ── */
@@ -336,11 +362,14 @@ static void spi_communicate(void)
     fc_bearing      = g_sensor.fault_cnt_bearing;
     ac_vib          = g_sensor.alarm_cnt_vib;
     ac_temp         = g_sensor.alarm_cnt_temp;
-    /* 当前阈值（供网页端和LCD显示） */
+    /* 当前阈值 + FFT 配置（供网页端和LCD显示） */
     vib_thr      = g_sensor.vib_threshold;
     cur_thr      = g_sensor.cur_threshold;
     temp_thr     = g_sensor.temp_threshold;
     thr_modified = g_sensor.threshold_modified;
+    uint16_t fft_rpm_min  = g_sensor.fft_rpm_1x_min_hz;
+    uint16_t fft_rpm_max  = g_sensor.fft_rpm_1x_max_hz;
+    uint8_t  fft_cfg_mod  = g_sensor.fft_config_modified;
 
     /* INA219 数据也来自 g_sensor */
     {
@@ -368,8 +397,10 @@ static void spi_communicate(void)
                          fc_dryrun, fc_bearing,
                          ac_vib, ac_temp,
                          vib_thr, cur_thr, temp_thr, thr_modified,
+                         fft_rpm_min, fft_rpm_max, fft_cfg_mod,
                          &recv_cmd, &recv_sub_cmd,
-                         &recv_vib_thr, &recv_cur_thr, &recv_temp_thr);
+                         &recv_vib_thr, &recv_cur_thr, &recv_temp_thr,
+                         &recv_rpm_min, &recv_rpm_max);
     rt_mutex_release(&g_spi_mutex);
 
     /* ── 处理从机网页端阈值更新 (sub_cmd=0x20) ── */
@@ -382,6 +413,23 @@ static void spi_communicate(void)
         rt_mutex_release(&g_sensor_mutex);
         rt_kprintf("[THRESHOLD] Web set: vib=%lu, cur=%d mA, temp=%ld (0.1°C)\n",
                    (unsigned long)recv_vib_thr, (int)recv_cur_thr, (long)recv_temp_thr);
+    }
+
+    /* ── 处理从机网页端 FFT 配置更新 (sub_cmd=0x21) ── */
+    if (recv_sub_cmd == CMD_FFT_CONFIG_UPDATE) {
+        rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+        g_sensor.fft_rpm_1x_min_hz   = recv_rpm_min;
+        g_sensor.fft_rpm_1x_max_hz   = recv_rpm_max;
+        g_sensor.fft_config_modified  = 1;
+        rt_mutex_release(&g_sensor_mutex);
+
+        /* 运行时更新 FFT 诊断模块的 RPM 搜索范围 */
+        fft_analysis_update_rpm_range((float)recv_rpm_min / 10.0f,
+                                      (float)recv_rpm_max / 10.0f);
+
+        rt_kprintf("[FFT-CFG] Web set: rpm_1x_min=%u.%u Hz, rpm_1x_max=%u.%u Hz\n",
+                   recv_rpm_min / 10, recv_rpm_min % 10,
+                   recv_rpm_max / 10, recv_rpm_max % 10);
     }
 
     /* ── 处理从机远程控制命令（边沿检测：仅在命令变化时响应） ── */
@@ -504,6 +552,11 @@ static void lcd_display_update(void)
     disp.cur_threshold     = g_sensor.cur_threshold;
     disp.temp_threshold    = g_sensor.temp_threshold;
     disp.threshold_modified = g_sensor.threshold_modified;
+
+    /* FFT 可配置参数 */
+    disp.fft_rpm_1x_min_hz  = g_sensor.fft_rpm_1x_min_hz;
+    disp.fft_rpm_1x_max_hz  = g_sensor.fft_rpm_1x_max_hz;
+    disp.fft_config_modified = g_sensor.fft_config_modified;
     rt_mutex_release(&g_sensor_mutex);
 
     /* 运行时间：sys tick 从 0 开始，除以 1000 即为秒数 */
@@ -719,8 +772,8 @@ static void vib_monitor_thread_entry(void *parameter)
                     fft_tick = 0;
                     fft_collecting = 1;
                     fft_idx = 0;
-                    LOG_I("[FFT] Starting 200Hz burst collection (%d samples, %.2fs)...",
-                          FFT_SIZE, (double)FFT_COLLECT_MS / 1000.0);
+                    LOG_I("[FFT] Starting %dHz burst collection (%d samples, %.2fs)...",
+                          (int)SAMPLE_RATE_HZ, FFT_SIZE, (double)FFT_COLLECT_MS / 1000.0);
                 }
             }
         }
@@ -751,10 +804,10 @@ static void vib_monitor_thread_entry(void *parameter)
             }
         }
 
-        /* ── 延时：FFT 采集时 5ms (200Hz)，正常模式 20ms (50Hz) ──
+        /* ── 延时：FFT 采集时 2ms (~400Hz)，正常模式 20ms (50Hz) ──
          *      I2C 连续失败时使用更长延时避免死循环 ── */
         if (fft_collecting) {
-            rt_thread_mdelay(5);
+            rt_thread_mdelay(2);
         } else if (fail_count > 0) {
             rt_thread_mdelay(1000);  /* 退避：1000ms 间隔，降低 CPU 占用 */
         } else {
@@ -1127,33 +1180,40 @@ static void temp_monitor_thread_entry(void *parameter)
             int temp_recovered = 0;
 
             rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
-            g_sensor.temp_raw = temp;
-            int32_t temp_thr = g_sensor.temp_threshold;
 
-            if (temp >= temp_thr) {
-                /* 温度超标：连续计数消抖（≥2 次才触发） */
-                temp_ok_count = 0;
-                temp_high_count++;
-                if (temp_high_count >= 2 && !g_sensor.temp_alarm) {
-                    g_sensor.temp_alarm = 1;
-                    g_sensor.alarm_reason |= ALARM_REASON_TEMP;
-                    g_sensor.alarm_cnt_temp++;   /* 温度过高报警次数+1 */
-                    was_normal = 1;
-                    LOG_D("Temp debounce: %d consecutive high samples -> ALARM", temp_high_count);
-                }
-            } else {
-                /* 温度正常：连续计数迟滞（≥3 次才解除） */
-                temp_high_count = 0;
-                temp_ok_count++;
-                if (temp_ok_count >= 3) {
-                    if (g_sensor.temp_alarm) {
-                        g_sensor.temp_alarm = 0;
-                        g_sensor.alarm_reason &= ~ALARM_REASON_TEMP;
-                        temp_recovered = 1;
-                        LOG_D("Temp hysteresis: %d consecutive ok samples -> clear", temp_ok_count);
+            /* 传感器故障时跳过报警评估：防止故障期间 temp_raw=0
+             * 经消抖后错误地清除温度报警。报警保持，仅用户主动启泵解警。 */
+            if (!(g_sensor.sensor_fault & SENSOR_FAULT_DS18B20)) {
+                g_sensor.temp_raw = temp;
+                int32_t temp_thr = g_sensor.temp_threshold;
+
+                if (temp >= temp_thr) {
+                    /* 温度超标：连续计数消抖（≥2 次才触发） */
+                    temp_ok_count = 0;
+                    temp_high_count++;
+                    if (temp_high_count >= 2 && !g_sensor.temp_alarm) {
+                        g_sensor.temp_alarm = 1;
+                        g_sensor.alarm_reason |= ALARM_REASON_TEMP;
+                        g_sensor.alarm_cnt_temp++;   /* 温度过高报警次数+1 */
+                        was_normal = 1;
+                        LOG_D("Temp debounce: %d consecutive high samples -> ALARM", temp_high_count);
+                    }
+                } else {
+                    /* 温度正常：连续计数迟滞（≥3 次才解除） */
+                    temp_high_count = 0;
+                    temp_ok_count++;
+                    if (temp_ok_count >= 3) {
+                        if (g_sensor.temp_alarm) {
+                            g_sensor.temp_alarm = 0;
+                            g_sensor.alarm_reason &= ~ALARM_REASON_TEMP;
+                            temp_recovered = 1;
+                            LOG_D("Temp hysteresis: %d consecutive ok samples -> clear", temp_ok_count);
+                        }
                     }
                 }
             }
+            /* else: 传感器故障，保持 temp_raw=0（已在故障处理中设置），
+             *       was_normal/temp_recovered 均为 0，不触发也不解除报警 */
 
             rt_mutex_release(&g_sensor_mutex);
 
@@ -1238,6 +1298,14 @@ static int system_hw_init(void)
           (unsigned long)g_sensor.vib_threshold,
           (int)g_sensor.cur_threshold,
           (long)g_sensor.temp_threshold);
+
+    /* 9. 初始化 FFT 配置默认值（与 PUMP_DIAG_CONFIG_DEFAULT 保持一致） */
+    g_sensor.fft_rpm_1x_min_hz  = 80;    /*  8.0 Hz ≈  480 RPM */
+    g_sensor.fft_rpm_1x_max_hz  = 1200;  /* 120.0 Hz ≈ 7200 RPM */
+    g_sensor.fft_config_modified = 0;
+    LOG_I("FFT config defaults: rpm_1x_min=%u.%u Hz, rpm_1x_max=%u.%u Hz",
+          g_sensor.fft_rpm_1x_min_hz / 10, g_sensor.fft_rpm_1x_min_hz % 10,
+          g_sensor.fft_rpm_1x_max_hz / 10, g_sensor.fft_rpm_1x_max_hz % 10);
 
     LOG_I("=== System HW Init Complete ===");
     return RT_EOK;

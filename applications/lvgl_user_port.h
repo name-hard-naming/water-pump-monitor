@@ -46,6 +46,11 @@ struct pump_display_data {
     int16_t  cur_threshold;           /* 电流阈值 (mA) */
     int32_t  temp_threshold;          /* 温度阈值 (0.1°C) */
     uint8_t  threshold_modified;      /* 1=阈值已被用户修改 */
+
+    /* ── 可修改的 FFT 诊断配置（LCD/网页修改后写入，LVGL 线程只读） ── */
+    uint16_t fft_rpm_1x_min_hz;       /* FFT 1X基频搜索下限 (×10, Hz) */
+    uint16_t fft_rpm_1x_max_hz;       /* FFT 1X基频搜索上限 (×10, Hz) */
+    uint8_t  fft_config_modified;     /* 1=FFT配置已被用户修改 */
 };
 
 void lv_port_disp_init(void);
@@ -62,5 +67,6 @@ void pump_display_get_current(struct pump_display_data *out);
 void lcd_request_start(void);
 void lcd_request_stop(void);
 void lcd_set_thresholds(uint32_t vib, int16_t cur, int32_t temp);
+void lcd_set_fft_config(uint16_t rpm_min, uint16_t rpm_max);
 
 #endif /* APPLICATIONS_LVGL_USER_PORT_H_ */

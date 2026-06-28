@@ -13,9 +13,9 @@ extern "C" {
 #endif
 
 /* ==================== FFT 参数（编译期常量） ==================== */
-#define FFT_SIZE        256
-#define SAMPLE_RATE_HZ  200.0f
-#define FFT_COLLECT_MS  1280   /* 256 samples × 5ms */
+#define FFT_SIZE        512
+#define SAMPLE_RATE_HZ  400.0f
+#define FFT_COLLECT_MS  1280   /* 512 samples × (1000/400)ms = 1280ms */
 
 /* ==================== 故障类型枚举 ==================== */
 typedef enum {
@@ -68,8 +68,8 @@ typedef struct {
  *   泵转速 4000 RPM → 1X ≈ 67 Hz → 范围建议 50-90 Hz
  *
  * 注意：SAMPLE_RATE_HZ 必须 ≥ 1X_max × 3（覆盖 3X 谐波），
- *       当前 200Hz 仅支持最高 ~4000 RPM 的泵检测 2X。
- *       若泵转速 > 4000 RPM，需同步增大 FFT_SIZE/SAMPLE_RATE_HZ 宏并重新编译。
+ *       当前 400Hz 奈奎斯特 200Hz，可支持最高 ~8000 RPM 的泵可靠检测 2X。
+ *       若泵转速 > 8000 RPM，需同步增大 FFT_SIZE/SAMPLE_RATE_HZ 宏并重新编译。
  */
 #define PUMP_DIAG_CONFIG_DEFAULT { \
     .fft_size = FFT_SIZE, \
@@ -124,6 +124,14 @@ pump_fault_type_t fft_analyze(const float32_t *samples_x,
  * @return 静态字符串指针（无需 free）
  */
 const char *fft_fault_name(pump_fault_type_t fault);
+
+/**
+ * @brief 运行时更新 FFT 诊断配置（仅更新 rpm 搜索范围等软参数，
+ *        不重新初始化 CMSIS-DSP RFFT 实例）
+ * @param rpm_1x_min_hz  1X 基频搜索下限 (Hz)
+ * @param rpm_1x_max_hz  1X 基频搜索上限 (Hz)
+ */
+void fft_analysis_update_rpm_range(float rpm_1x_min_hz, float rpm_1x_max_hz);
 
 #ifdef __cplusplus
 }

@@ -68,7 +68,7 @@ int spi_sender_init(void)
         return -RT_ERROR;
     }
 
-    LOG_I("SPI sender ready: bus=%s, device=%s, CS=PA4, mode=0, 2MHz, frame=%uB (55B expected)",
+    LOG_I("SPI sender ready: bus=%s, device=%s, CS=PA4, mode=0, 2MHz, frame=%uB (64B expected)",
           SPI_BUS_NAME, SPI_DEVICE_NAME, (unsigned)sizeof(pump_frame_t));
 
     /* 初始化 SPI 内部互斥锁 */
@@ -98,7 +98,7 @@ static int send_frame(pump_frame_t *frame, slave_ctrl_frame_t *recv)
     rt_pin_write(SPI_CS_PIN, PIN_LOW);
     rt_hw_us_delay(50);  /* CS 建立时间 50μs（原 20μs），给从机更多准备时间 */
 
-    /* 全双工传输 44 字节：发送主控数据，同时接收从机控制帧 */
+    /* 全双工传输 64 字节：发送主控数据，同时接收从机控制帧 */
     rt_ssize_t ret = rt_spi_transfer(spi_dev,
                                      frame,
                                      recv,
@@ -138,9 +138,12 @@ void spi_sender_send_full(int16_t ax, int16_t ay, int16_t az,
                           uint16_t ac_vib, uint16_t ac_temp,
                           uint32_t vib_thr, int16_t cur_thr,
                           int32_t temp_thr, uint8_t thr_modified,
+                          uint16_t rpm_min, uint16_t rpm_max,
+                          uint8_t fft_cfg_modified,
                           uint8_t *recv_cmd, uint8_t *recv_sub_cmd,
                           uint32_t *recv_vib_thr, int16_t *recv_cur_thr,
-                          int32_t *recv_temp_thr)
+                          int32_t *recv_temp_thr,
+                          uint16_t *recv_rpm_min, uint16_t *recv_rpm_max)
 {
     /* ── 构建主控发送帧 ── */
     pump_frame_t frame;
@@ -171,6 +174,9 @@ void spi_sender_send_full(int16_t ax, int16_t ay, int16_t az,
     frame.cur_threshold          = cur_thr;
     frame.temp_threshold         = temp_thr;
     frame.threshold_modified     = thr_modified;
+    frame.rpm_1x_min_hz          = rpm_min;
+    frame.rpm_1x_max_hz          = rpm_max;
+    frame.fft_config_modified    = fft_cfg_modified;
     frame.tail                 = 0x55AA;
 
     /* ── 全双工传输 ── */
@@ -196,6 +202,14 @@ void spi_sender_send_full(int16_t ax, int16_t ay, int16_t az,
                   (unsigned long)recv.vib_threshold,
                   (int)recv.cur_threshold,
                   (long)recv.temp_threshold);
+        }
+        /* 网页端 FFT 配置更新 (sub_cmd=0x21) */
+        if (recv.sub_cmd == CMD_FFT_CONFIG_UPDATE) {
+            if (recv_rpm_min) *recv_rpm_min = recv.rpm_1x_min_hz;
+            if (recv_rpm_max) *recv_rpm_max = recv.rpm_1x_max_hz;
+            LOG_D("Slave FFT config update: rpm_1x_min=%u.%u Hz, rpm_1x_max=%u.%u Hz",
+                  recv.rpm_1x_min_hz / 10, recv.rpm_1x_min_hz % 10,
+                  recv.rpm_1x_max_hz / 10, recv.rpm_1x_max_hz % 10);
         }
         LOG_D("Slave response: cmd=0x%02X sub_cmd=0x%02X", recv.cmd, recv.sub_cmd);
     } else {

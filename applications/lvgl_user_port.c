@@ -191,6 +191,7 @@ static lv_obj_t *f4_pfx, *f4_val;                       /* 空转 */
 static lv_obj_t *f5_pfx, *f5_val;                       /* 轴承故障 */
 static lv_obj_t *f6_pfx, *f6_val;                       /* 异常振动 */
 static lv_obj_t *f7_pfx, *f7_val;                       /* 温度过高 */
+static lv_obj_t *maint_label;                            /* 维修建议 */
 
 /* 批量隐藏/显示 6 个数据标签 */
 static void data_labels_set_hidden(int hide)
@@ -421,6 +422,35 @@ static void display_refresh(void)
         rt_snprintf(fb, sizeof(fb), ": %u", (unsigned int)d.alarm_cnt_temp);
         lv_label_set_text(f7_val, fb);
     }
+
+    /* ── 维修建议：故障次数 ≥ FAULT_MAINTENANCE_THRESHOLD 时显示 ── */
+    {
+        #define FAULT_MAINTENANCE_THRESHOLD  10
+        const char *suggestion = NULL;
+        uint16_t max_cnt = 0;
+        /* 取故障次数最多的类型作为主要维修建议 */
+        if (d.fault_cnt_imbalance >= FAULT_MAINTENANCE_THRESHOLD && d.fault_cnt_imbalance > max_cnt) {
+            max_cnt = d.fault_cnt_imbalance; suggestion = "建议检查叶轮平衡";
+        }
+        if (d.fault_cnt_misalignment >= FAULT_MAINTENANCE_THRESHOLD && d.fault_cnt_misalignment > max_cnt) {
+            max_cnt = d.fault_cnt_misalignment; suggestion = "建议检查联轴器对中";
+        }
+        if (d.fault_cnt_cavitation >= FAULT_MAINTENANCE_THRESHOLD && d.fault_cnt_cavitation > max_cnt) {
+            max_cnt = d.fault_cnt_cavitation; suggestion = "建议检查进口压力/液位";
+        }
+        if (d.fault_cnt_dryrun >= FAULT_MAINTENANCE_THRESHOLD && d.fault_cnt_dryrun > max_cnt) {
+            max_cnt = d.fault_cnt_dryrun; suggestion = "建议检查供水管路";
+        }
+        if (d.fault_cnt_bearing >= FAULT_MAINTENANCE_THRESHOLD && d.fault_cnt_bearing > max_cnt) {
+            max_cnt = d.fault_cnt_bearing; suggestion = "建议维修/更换轴承";
+        }
+        if (suggestion) {
+            lv_label_set_text(maint_label, suggestion);
+            lv_obj_clear_flag(maint_label, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(maint_label, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
 }
 
 static void display_refresh_cb(lv_timer_t *timer)
@@ -622,6 +652,14 @@ void lv_user_gui_init(void)
         FAULT_ROW(f7_pfx, f7_val, "温度过高", 218);
 
         #undef FAULT_ROW
+
+        /* 维修建议标签（默认隐藏，故障次数超阈值时显示） */
+        maint_label = lv_label_create(lv_scr_act());
+        lv_label_set_text(maint_label, "");
+        lv_obj_set_style_text_font(maint_label, &my_font_chinese_16, 0);
+        lv_obj_set_style_text_color(maint_label, lv_color_hex(0xFFD700), LV_STATE_DEFAULT);  /* 金色 */
+        lv_obj_align(maint_label, LV_ALIGN_BOTTOM_MID, 0, -16);
+        lv_obj_add_flag(maint_label, LV_OBJ_FLAG_HIDDEN);
     }
 
     /* ---- LCD 启停按钮 ---- */

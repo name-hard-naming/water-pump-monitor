@@ -340,15 +340,33 @@ int fft_analysis_init(const pump_diag_config_t *config)
 }
 
 /**
+ * @brief  运行时更新 FFT 诊断配置中的 RPM 搜索范围
+ * @param  rpm_1x_min_hz  1X 基频搜索下限 (Hz)
+ * @param  rpm_1x_max_hz  1X 基频搜索上限 (Hz)
+ *
+ * 仅更新 g_diag_config 中的 rpm_1x_min_hz / rpm_1x_max_hz，
+ * 不重新分配 CMSIS-DSP RFFT 实例（采样率和 FFT 点数保持不变）。
+ * 调用后下一次 fft_analyze() 即使用新范围。
+ */
+void fft_analysis_update_rpm_range(float rpm_1x_min_hz, float rpm_1x_max_hz)
+{
+    g_diag_config.rpm_1x_min_hz = rpm_1x_min_hz;
+    g_diag_config.rpm_1x_max_hz = rpm_1x_max_hz;
+    LOG_I("[FFT] RPM range updated: %.1f ~ %.1f Hz (%.0f ~ %.0f RPM)",
+          (double)rpm_1x_min_hz, (double)rpm_1x_max_hz,
+          (double)(rpm_1x_min_hz * 60.0f), (double)(rpm_1x_max_hz * 60.0f));
+}
+
+/**
  * @brief  对三轴振动数据执行 FFT 并判定故障类型
  *
- * @param  samples_x/y/z  各轴 256 个 float32 样本（单位：原始加速度 LSB）
- * @param  sample_count   每个轴的样本数（必须为 FFT_SIZE=256）
+ * @param  samples_x/y/z  各轴 512 个 float32 样本（单位：原始加速度 LSB）
+ * @param  sample_count   每个轴的样本数（必须为 FFT_SIZE=512）
  * @param  rpm_estimated  输出：估算的水泵转速（RPM），可为 NULL
  * @return 故障类型枚举值
  *
  * 注意：
- *   - 输入样本应经过 200Hz 采样率采集
+ *   - 输入样本应经过 400Hz 采样率采集
  *   - 函数内部使用静态缓冲区，非线程安全（仅从 vib_mon 线程调用）
  */
 pump_fault_type_t fft_analyze(const float32_t *samples_x,
