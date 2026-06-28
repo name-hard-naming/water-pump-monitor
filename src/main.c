@@ -113,7 +113,7 @@ typedef struct __attribute__((packed)) {
     uint16_t fault_cnt_imbalance;    /* 不平衡次数 */
     uint16_t fault_cnt_misalignment; /* 不对中次数 */
     uint16_t fault_cnt_cavitation;   /* 汽蚀次数 */
-    uint16_t fault_cnt_dryrun;       /* 空转次数 */
+    uint16_t fault_cnt_dryrun;       /* [废弃] 空转 */
     uint16_t fault_cnt_bearing;      /* 轴承故障次数 */
     uint16_t alarm_cnt_vib;          /* 异常振动报警次数 */
     uint16_t alarm_cnt_temp;         /* 温度过高报警次数 */
@@ -871,7 +871,7 @@ static void mqtt_report_task(void *pvParameters)
         if (need_to_send) {
             /* FFT fault type name lookup */
             const char *fault_names[] = {
-                "normal", "imbalance", "misalignment", "cavitation", "dry-run", "bearing"
+                "normal", "imbalance", "misalignment", "cavitation", "", "bearing"
             };
 
             ESP_LOGI(TAG, "[SPI Log] X:%d Y:%d Z:%d SQ:%lu Temp:%d Cur:%dmA V:%umV P:%umW "
@@ -944,7 +944,7 @@ static void mqtt_report_task(void *pvParameters)
                 "\"status\":\"%s\",\"sensor_status\":\"%s\","
                 "\"runtime_s\":%lu,"
                 "\"fc_imbalance\":%u,\"fc_misalign\":%u,\"fc_cavitation\":%u,"
-                "\"fc_dryrun\":%u,\"fc_bearing\":%u,"
+                "\"fc_bearing\":%u,"
                 "\"ac_vib\":%u,\"ac_temp\":%u,"
                 "\"stop_reason\":\"%s\","
                 "\"vib_threshold\":%lu,\"cur_threshold\":%d,\"temp_threshold\":%ld,"
@@ -960,7 +960,7 @@ static void mqtt_report_task(void *pvParameters)
                 status_str, sensor_str,
                 (unsigned long)tx_snapshot.runtime_seconds,
                 tx_snapshot.fault_cnt_imbalance, tx_snapshot.fault_cnt_misalignment,
-                tx_snapshot.fault_cnt_cavitation, tx_snapshot.fault_cnt_dryrun,
+                tx_snapshot.fault_cnt_cavitation,
                 tx_snapshot.fault_cnt_bearing,
                 tx_snapshot.alarm_cnt_vib, tx_snapshot.alarm_cnt_temp,
                 stop_reason_str,
