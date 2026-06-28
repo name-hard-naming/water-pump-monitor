@@ -51,6 +51,7 @@
 #define VIB_THREAD_PRIORITY      8        /* 高优先级 — 50Hz 振动采样，确保抓取峰值 */
 #define VIB_THREAD_TICK          20
 #define VIB_SAMPLE_PERIOD_MS     20       /* 50Hz = 20ms */
+#define FFT_INTERVAL_CYCLES  500   /* 500×20ms=10s，降低频率避免模型未适配时误报过快 */
 
 #define INA_THREAD_STACK_SIZE    2048
 #define INA_THREAD_PRIORITY      9        /* 中高优先级 — 电参数+空转重试循环 */
@@ -208,19 +209,19 @@ static void try_clear_alarm(void)
         rt_kprintf("[ALARM] All sensors normal — clearing alarm\n");
         alarm_stop();
 
-//        /* 二次确认：alarm_stop() 期间可能有传感器产生了新报警，
-//         * 此时若 alarm_active 仍为 0 但传感器标志已置位，立即重新触发 */
-//        rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
-//        int any_new = g_sensor.vib_alarm || g_sensor.temp_alarm || g_sensor.cur_alarm;
-//        if (any_new && !g_sensor.alarm_active) {
-//            g_sensor.alarm_active       = 1;
-//            g_sensor.alarm_trigger_tick = rt_tick_get();
-//            rt_mutex_release(&g_sensor_mutex);
-//            rt_kprintf("[ALARM] New alarm during clear — re-triggering\n");
-//            alarm_start();
-//        } else {
-//            rt_mutex_release(&g_sensor_mutex);
-//        }
+        /* 二次确认：alarm_stop() 期间可能有传感器产生了新报警，
+         * 此时若 alarm_active 仍为 0 但传感器标志已置位，立即重新触发 */
+        rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+        int any_new = g_sensor.vib_alarm || g_sensor.temp_alarm || g_sensor.cur_alarm;
+        if (any_new && !g_sensor.alarm_active) {
+            g_sensor.alarm_active       = 1;
+            g_sensor.alarm_trigger_tick = rt_tick_get();
+            rt_mutex_release(&g_sensor_mutex);
+            rt_kprintf("[ALARM] New alarm during clear — re-triggering\n");
+            alarm_start();
+        } else {
+            rt_mutex_release(&g_sensor_mutex);
+        }
     }
 }
 
@@ -541,8 +542,6 @@ static void vib_monitor_thread_entry(void *parameter)
     int fft_collecting = 0;   /* 0=正常模式, 1=FFT采集中 */
     int fft_idx = 0;          /* 当前采集索引 */
 
-    /* FFT 分析间隔：正常模式下 500 个周期 (500×20ms=10s) */
-    #define FFT_INTERVAL_CYCLES  500   /* 500×20ms=10s，降低频率避免模型未适配时误报过快 */
     /* I2C 连续失败退避阈值：超过此次数后加长延时避免死循环 */
   //  #define I2C_FAIL_BACKOFF     10
 
@@ -556,15 +555,16 @@ static void vib_monitor_thread_entry(void *parameter)
         /* ═══ 每次循环开始必喂狗，确保看门狗不超时 ═══ */
         feed_dog();
 
-        if (mpu6050_read_data(&accel) == 0)
+        if (mpu6050_read_data(&accel) == 0)//读取数据成功
         {
-            fail_count = 0;
+            fail_count = 0;//清零失败标志
 
             /* 读取成功 → 清除 MPU6050 故障标志 */
             rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
             g_sensor.sensor_fault &= ~SENSOR_FAULT_MPU6050;
             rt_mutex_release(&g_sensor_mutex);
 
+            //计算振动加速度平方和
             int32_t sq = (int32_t)accel.x * accel.x
                        + (int32_t)accel.y * accel.y
                        + (int32_t)accel.z * accel.z;
@@ -581,42 +581,63 @@ static void vib_monitor_thread_entry(void *parameter)
 
             int over_threshold = (sq > (int32_t)vib_thr);
 
-            was_alarm_before = g_sensor.vib_alarm;
-            was_normal = !g_sensor.vib_alarm && over_threshold;
-            g_sensor.vib_alarm = over_threshold ? 1 : 0;
-            vib_recovered = was_alarm_before && !over_threshold;
+            was_alarm_before = g_sensor.vib_alarm;//读取之前的振动报警位
+            was_normal = !g_sensor.vib_alarm && over_threshold;//之前振动没报警并且现在超过阈值
+            g_sensor.vib_alarm = over_threshold ? 1 : 0;//置报警位
+            vib_recovered = was_alarm_before && !over_threshold;//之前振动报警并且现在没有超过阈值
 
+
+
+            //如果是之前没振动报警并且现在超过阈值
             if (was_normal) {
                 g_sensor.alarm_reason |= ALARM_REASON_VIB;
                 g_sensor.alarm_cnt_vib++;    /* 异常振动报警次数+1 */
+                //如果之前没有系统没有处于报警中，就置位全局报警位
                 if (!g_sensor.alarm_active) {
                     g_sensor.alarm_active       = 1;
-                    g_sensor.alarm_trigger_tick = rt_tick_get();
+                    g_sensor.alarm_trigger_tick = rt_tick_get();//获取报警时候的时间
                 }
                 /* 即使 alarm_active 已置位（如 INA219 重试循环已将硬件恢复
                    正常），也必须调用 alarm_start() 确保继电器/蜂鸣器正确反映
                    本次新产生的振动报警 */
                 should_trigger = 1;
             }
+
+
+            //如果之前振动报警并且现在没有超过阈值
             if (vib_recovered) {
+                //如果系统不处于报警中或者有其他传感器报警，就清除振动原因的标志位
                 if (!g_sensor.alarm_active
                     || g_sensor.temp_alarm || g_sensor.cur_alarm)
                     g_sensor.alarm_reason &= ~ALARM_REASON_VIB;
             }
             rt_mutex_release(&g_sensor_mutex);
 
+
+
+
+
+            /*执行报警(之前没振动报警并且现在超过阈值)，即使 alarm_active 已置位（如 INA219 重试循环已将硬件恢复
+            正常），也必须调用 alarm_start() 确保继电器/蜂鸣器正确反映
+            本次新产生的振动报警 */
             if (should_trigger) {
-                should_trigger = 0;
+                should_trigger = 0;//没有必要置零
                 rt_kprintf("[ALARM] Vibration: sq_sum=%ld > threshold=%lu\n",
                            (long)sq, (unsigned long)vib_thr);
                 rt_kprintf("[ALARM] >>> ALARM ON <<<\n");
                 alarm_start();
             }
 
+
+            //如果之前振动报警并且现在没有超过阈值
             if (vib_recovered) {
                 LOG_D("Vibration recovered — checking if alarm can be cleared");
                 try_clear_alarm();
             }
+
+
+
+
 
             /* ── FFT 数据采集（200Hz 突发模式） ── */
             if (fft_collecting) {
@@ -686,7 +707,7 @@ static void vib_monitor_thread_entry(void *parameter)
                     spi_tick = 0;
                     spi_communicate();
                     lcd_display_update();
-                    if (!over_threshold) {
+                    if (!over_threshold) {//如果不超过阈值，有必要写这行代码吗？？？？？？？？？？？？？？？？？？？？？？？？
                         try_clear_alarm();
                     }
                 }
@@ -707,15 +728,8 @@ static void vib_monitor_thread_entry(void *parameter)
         {
             /* 读失败计数 + 退避 */
             fail_count++;
+            LOG_E("MPU6050 read failed (cnt=%d) — reinitializing", fail_count);
 
-            /* 关键修复：连续失败超过阈值时加长延时，避免 I2C 反复
-             * 重试死循环占满 CPU 导致看门狗复位 */
-//            if (fail_count ) {
-                LOG_E("MPU6050 read failed (cnt=%d) — reinitializing", fail_count);
-//            }
-//            else if (fail_count == I2C_FAIL_BACKOFF + 1) {
-//                LOG_E("MPU6050 read failed %d times — enabling backoff delay", fail_count);
-//            }
 
 
                   rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
@@ -742,7 +756,7 @@ static void vib_monitor_thread_entry(void *parameter)
         if (fft_collecting) {
             rt_thread_mdelay(5);
         } else if (fail_count > 0) {
-            rt_thread_mdelay(1000);  /* 退避：100ms 间隔，降低 CPU 占用 */
+            rt_thread_mdelay(1000);  /* 退避：1000ms 间隔，降低 CPU 占用 */
         } else {
             rt_thread_mdelay(VIB_SAMPLE_PERIOD_MS);
         }
