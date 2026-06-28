@@ -5,13 +5,12 @@
  *   1. 收集振动加速度样本（三轴，每个轴 256 点）
  *   2. 对每轴执行 RFFT（CMSIS-DSP arm_rfft_fast_f32）
  *   3. 合成三轴频谱并分析
- *   4. 根据频谱特征判断故障类型（不平衡/不对中/汽蚀/空转/轴承故障）
+ *   4. 根据频谱特征判断故障类型（不平衡/不对中/汽蚀/轴承故障）
  *
  * 故障特征频率（基于 ISO 10816 / 泵振动分析文献）：
  *   - 不平衡(Imbalance):   主导 1X 峰，2X/1X 比 < 0.3
  *   - 不对中(Misalignment): 强 2X 峰，2X/1X 比 > 0.5，轴向升高
  *   - 汽蚀(Cavitation):    宽频高频噪声，频谱上半区能量占比 > 40%
- *   - 空转(Dry-run):       总体能量极低
  *   - 轴承(Bearing):       高频离散峰
  *
  * 采样参数：
@@ -179,14 +178,14 @@ static float32_t band_energy(const float32_t *mag, uint32_t bins,
 /* ==================== 故障分类主逻辑 ==================== */
 /*
  * 综合分析合成幅度谱，判断水泵故障类型。
+ * （空转检测已由 INA219 电流监测线程独立完成，FFT 不再重复判断）
  *
  * 步骤：
- *   1. 总能量判断 → 空转
- *   2. 找 1X 基频峰
- *   3. 找 2X 和 3X 谐波
- *   4. 计算高频能量占比 → 汽蚀
- *   5. 计算 2X/1X 比值 → 不对中 vs 不平衡
- *   6. 高频峰检测 → 轴承故障
+ *   1. 找 1X 基频峰
+ *   2. 找 2X 和 3X 谐波
+ *   3. 计算高频能量占比 → 汽蚀
+ *   4. 计算 2X/1X 比值 → 不对中 vs 不平衡
+ *   5. 高频峰检测 → 轴承故障
  *
  * 算法是启发式的，阈值来自振动分析工程实践。
  */
@@ -196,17 +195,7 @@ static pump_fault_type_t classify_fault(const float32_t *mag, uint32_t bins)
     float nyquist      = fs / 2.0f;
     float hf_start     = fs / 4.0f;    /* 高频起始 = Fs/4 */
 
-    /* ── 1. 总能量 ── */
-    float32_t total_energy = band_energy(mag, bins, 0.0f, nyquist);
-    float     dry_run_thr  = g_diag_config.dry_run_energy;
-
-    if (total_energy < dry_run_thr) {
-        LOG_I("[FFT] Total energy=%.1f < %.1f → DRY_RUN",
-              (double)total_energy, (double)dry_run_thr);
-        return PUMP_FAULT_DRY_RUN;
-    }
-
-    /* ── 2. 找 1X 基频峰 ── */
+    /* ── 1. 找 1X 基频峰 ── */
     float32_t peak1_amp = 0.0f;
     float     rpm_min   = g_diag_config.rpm_1x_min_hz;
     float     rpm_max   = g_diag_config.rpm_1x_max_hz;
@@ -430,7 +419,6 @@ const char *fft_fault_name(pump_fault_type_t fault)
         case PUMP_FAULT_IMBALANCE:    return "不平衡";
         case PUMP_FAULT_MISALIGNMENT: return "不对中";
         case PUMP_FAULT_CAVITATION:   return "汽蚀";
-        case PUMP_FAULT_DRY_RUN:      return "空转";
         case PUMP_FAULT_BEARING:      return "轴承故障";
         default:                      return "未知";
     }

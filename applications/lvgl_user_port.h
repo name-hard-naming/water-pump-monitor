@@ -27,14 +27,14 @@ struct pump_display_data {
     uint8_t  sensor_fault;    /* 传感器故障位标志 (SENSOR_FAULT_MPU6050|DS18B20|INA219) */
     uint16_t voltage_mv;      /* 电压 mV */
     uint16_t power_mw;        /* 功率 mW */
-    uint8_t  fault_type;      /* FFT 故障类型 (0=正常, 1=不平衡, 2=不对中, 3=汽蚀, 4=空转, 5=轴承) */
+    uint8_t  fault_type;      /* FFT 故障类型 (0=正常, 1=不平衡, 2=不对中, 3=汽蚀, 4=[废弃], 5=轴承) */
     uint32_t runtime_seconds; /* 设备运行时间 (秒) */
 
     /* ── FFT 故障发生次数统计（vib_mon 写入） ── */
     uint16_t fault_cnt_imbalance;     /* 不平衡 次数 */
     uint16_t fault_cnt_misalignment;  /* 不对中 次数 */
     uint16_t fault_cnt_cavitation;    /* 汽蚀 次数 */
-    uint16_t fault_cnt_dryrun;        /* 空转 次数（FFT+电流报警累计） */
+    uint16_t fault_cnt_dryrun;        /* [废弃] 空转（INA219线程负责） */
     uint16_t fault_cnt_bearing;       /* 轴承故障 次数 */
 
     /* ── 传感器报警次数统计 ── */

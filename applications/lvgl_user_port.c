@@ -187,7 +187,6 @@ static lv_obj_t *fault_title;                           /* 故障统计标题 */
 static lv_obj_t *f1_pfx, *f1_val;                       /* 不平衡 */
 static lv_obj_t *f2_pfx, *f2_val;                       /* 不对中 */
 static lv_obj_t *f3_pfx, *f3_val;                       /* 汽蚀 */
-static lv_obj_t *f4_pfx, *f4_val;                       /* 空转 */
 static lv_obj_t *f5_pfx, *f5_val;                       /* 轴承故障 */
 static lv_obj_t *f6_pfx, *f6_val;                       /* 异常振动 */
 static lv_obj_t *f7_pfx, *f7_val;                       /* 温度过高 */
@@ -268,7 +267,7 @@ static void display_refresh(void)
         if (d.alarm_reason & ALARM_REASON_VIB) {
             /* 振动报警 → 显示 FFT 诊断的具体故障类型 */
             const char *fault_names[] = {
-                "正常", "不平衡", "不对中", "汽蚀", "空转", "轴承故障"
+                "正常", "不平衡", "不对中", "汽蚀", "", "轴承故障"
             };
             fault_str = (d.fault_type <= 5)
                         ? fault_names[d.fault_type]
@@ -375,7 +374,7 @@ static void display_refresh(void)
              * 拆成 3 个标签避免中英混排导致 ASCII 字符无法渲染 */
             if (d.fault_type != 0) {
                 const char *fault_names[] = {
-                    "正常", "不平衡", "不对中", "汽蚀", "空转", "轴承故障"
+                    "正常", "不平衡", "不对中", "汽蚀", "", "轴承故障"
                 };
                 const char *fault_str = (d.fault_type <= 5)
                                         ? fault_names[d.fault_type] : "未知";
@@ -413,8 +412,6 @@ static void display_refresh(void)
         lv_label_set_text(f2_val, fb);
         rt_snprintf(fb, sizeof(fb), ": %u", (unsigned int)d.fault_cnt_cavitation);
         lv_label_set_text(f3_val, fb);
-        rt_snprintf(fb, sizeof(fb), ": %u", (unsigned int)d.fault_cnt_dryrun);
-        lv_label_set_text(f4_val, fb);
         rt_snprintf(fb, sizeof(fb), ": %u", (unsigned int)d.fault_cnt_bearing);
         lv_label_set_text(f5_val, fb);
         rt_snprintf(fb, sizeof(fb), ": %u", (unsigned int)d.alarm_cnt_vib);
@@ -437,9 +434,6 @@ static void display_refresh(void)
         }
         if (d.fault_cnt_cavitation >= FAULT_MAINTENANCE_THRESHOLD && d.fault_cnt_cavitation > max_cnt) {
             max_cnt = d.fault_cnt_cavitation; suggestion = "建议检查进口压力/液位";
-        }
-        if (d.fault_cnt_dryrun >= FAULT_MAINTENANCE_THRESHOLD && d.fault_cnt_dryrun > max_cnt) {
-            max_cnt = d.fault_cnt_dryrun; suggestion = "建议检查供水管路";
         }
         if (d.fault_cnt_bearing >= FAULT_MAINTENANCE_THRESHOLD && d.fault_cnt_bearing > max_cnt) {
             max_cnt = d.fault_cnt_bearing; suggestion = "建议维修/更换轴承";
@@ -646,10 +640,9 @@ void lv_user_gui_init(void)
         FAULT_ROW(f1_pfx, f1_val, "不平衡",   86);
         FAULT_ROW(f2_pfx, f2_val, "不对中",  108);
         FAULT_ROW(f3_pfx, f3_val, "汽蚀",    130);
-        FAULT_ROW(f4_pfx, f4_val, "空转",    152);
-        FAULT_ROW(f5_pfx, f5_val, "轴承故障", 174);
-        FAULT_ROW(f6_pfx, f6_val, "异常振动", 196);
-        FAULT_ROW(f7_pfx, f7_val, "温度过高", 218);
+        FAULT_ROW(f5_pfx, f5_val, "轴承故障", 152);
+        FAULT_ROW(f6_pfx, f6_val, "异常振动", 174);
+        FAULT_ROW(f7_pfx, f7_val, "温度过高", 196);
 
         #undef FAULT_ROW
 

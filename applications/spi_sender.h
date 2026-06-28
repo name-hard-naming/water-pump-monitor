@@ -47,7 +47,7 @@ typedef struct __attribute__((packed))
     uint16_t fault_cnt_imbalance;    /* 不平衡次数          — 偏移 28 */
     uint16_t fault_cnt_misalignment; /* 不对中次数          — 偏移 30 */
     uint16_t fault_cnt_cavitation;   /* 汽蚀次数            — 偏移 32 */
-    uint16_t fault_cnt_dryrun;       /* 空转次数            — 偏移 34 */
+    uint16_t fault_cnt_dryrun;       /* [废弃] 空转（INA219线程负责）— 偏移 34 */
     uint16_t fault_cnt_bearing;      /* 轴承故障次数         — 偏移 36 */
     uint16_t alarm_cnt_vib;          /* 异常振动报警次数      — 偏移 38 */
     uint16_t alarm_cnt_temp;         /* 温度过高报警次数      — 偏移 40 */

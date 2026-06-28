@@ -23,7 +23,7 @@ typedef enum {
     PUMP_FAULT_IMBALANCE    = 1,   /* 转子不平衡 */
     PUMP_FAULT_MISALIGNMENT = 2,   /* 轴不对中 */
     PUMP_FAULT_CAVITATION   = 3,   /* 汽蚀 */
-    PUMP_FAULT_DRY_RUN      = 4,   /* 空转 */
+    PUMP_FAULT_DRY_RUN      = 4,   /* [已废弃] 空转检测已由INA219电流线程独立完成 */
     PUMP_FAULT_BEARING      = 5,   /* 轴承故障 */
 } pump_fault_type_t;
 
@@ -45,7 +45,6 @@ typedef struct {
     float    rpm_1x_max_hz;      /* 1X 基频搜索上限 Hz（如 3600 RPM → 60 Hz） */
 
     /* ── 故障判定阈值 ── */
-    float    dry_run_energy;         /* 空转：综合能量低于此值 */
     float    cavitation_hf_ratio;    /* 汽蚀：高频能量占比 > 此值 */
     float    misalignment_2x1x_ratio; /* 不对中：2X/1X > 此值 */
     float    imbalance_2x1x_max;      /* 不平衡：2X/1X < 此值 */
@@ -76,7 +75,6 @@ typedef struct {
     .sample_rate_hz = SAMPLE_RATE_HZ, \
     .rpm_1x_min_hz = 8.0f, \
     .rpm_1x_max_hz = 120.0f, \
-    .dry_run_energy = 500.0f, \
     .cavitation_hf_ratio = 0.40f, \
     .misalignment_2x1x_ratio = 0.50f, \
     .imbalance_2x1x_max = 0.30f, \

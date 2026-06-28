@@ -115,7 +115,7 @@ static struct
     uint16_t fault_cnt_imbalance;     /* 不平衡 次数 */
     uint16_t fault_cnt_misalignment;  /* 不对中 次数 */
     uint16_t fault_cnt_cavitation;    /* 汽蚀 次数 */
-    uint16_t fault_cnt_dryrun;        /* 空转 次数（FFT+电流报警累计） */
+    uint16_t fault_cnt_dryrun;        /* [废弃] 空转（INA219线程负责） */
     uint16_t fault_cnt_bearing;       /* 轴承故障 次数 */
 
     /* ── 传感器报警次数统计（各传感器线程写入） ── */
@@ -332,7 +332,7 @@ static void spi_communicate(void)
     int16_t  cur_ma_val;
     uint16_t volt_mv_val;
     uint16_t pow_mw_val;
-    uint16_t fc_imbalance, fc_misalign, fc_cavitation, fc_dryrun, fc_bearing;
+    uint16_t fc_imbalance, fc_misalign, fc_cavitation, fc_bearing;
     uint16_t ac_vib, ac_temp;
     uint32_t vib_thr;
     int16_t  cur_thr;
@@ -358,7 +358,6 @@ static void spi_communicate(void)
     fc_imbalance    = g_sensor.fault_cnt_imbalance;
     fc_misalign     = g_sensor.fault_cnt_misalignment;
     fc_cavitation   = g_sensor.fault_cnt_cavitation;
-    fc_dryrun       = g_sensor.fault_cnt_dryrun;
     fc_bearing      = g_sensor.fault_cnt_bearing;
     ac_vib          = g_sensor.alarm_cnt_vib;
     ac_temp         = g_sensor.alarm_cnt_temp;
@@ -394,7 +393,7 @@ static void spi_communicate(void)
                          alarm_reason, sensor_fault, pump_state, fault_type,
                          rt_tick_get() / RT_TICK_PER_SECOND,
                          fc_imbalance, fc_misalign, fc_cavitation,
-                         fc_dryrun, fc_bearing,
+                         0 /* fc_dryrun [废弃] */, fc_bearing,
                          ac_vib, ac_temp,
                          vib_thr, cur_thr, temp_thr, thr_modified,
                          fft_rpm_min, fft_rpm_max, fft_cfg_mod,
@@ -530,7 +529,6 @@ static void lcd_display_update(void)
     disp.fault_cnt_imbalance    = g_sensor.fault_cnt_imbalance;
     disp.fault_cnt_misalignment = g_sensor.fault_cnt_misalignment;
     disp.fault_cnt_cavitation   = g_sensor.fault_cnt_cavitation;
-    disp.fault_cnt_dryrun       = g_sensor.fault_cnt_dryrun;
     disp.fault_cnt_bearing      = g_sensor.fault_cnt_bearing;
 
     /* 传感器报警次数统计 */
@@ -721,7 +719,6 @@ static void vib_monitor_thread_entry(void *parameter)
                         case PUMP_FAULT_IMBALANCE:    g_sensor.fault_cnt_imbalance++;    break;
                         case PUMP_FAULT_MISALIGNMENT: g_sensor.fault_cnt_misalignment++; break;
                         case PUMP_FAULT_CAVITATION:   g_sensor.fault_cnt_cavitation++;   break;
-                        case PUMP_FAULT_DRY_RUN:      g_sensor.fault_cnt_dryrun++;       break;
                         case PUMP_FAULT_BEARING:      g_sensor.fault_cnt_bearing++;      break;
                         default: break;
                     }
@@ -959,7 +956,7 @@ static void ina219_monitor_thread_entry(void *parameter)
                     if (!g_sensor.alarm_active) {
                         g_sensor.cur_alarm          = 1;
                         g_sensor.alarm_reason      |= ALARM_REASON_CUR;
-                        g_sensor.fault_cnt_dryrun++;   /* 空转次数（电流低报警 + FFT 空转检测） */
+                        g_sensor.fault_cnt_dryrun++;   /* 空转次数（电流低报警） */
                         g_sensor.alarm_active       = 1;
                         g_sensor.alarm_trigger_tick = rt_tick_get();
                         g_sensor.restart_delay      = RESTART_DELAY_CYCLES;
