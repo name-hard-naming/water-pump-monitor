@@ -327,7 +327,6 @@
                         <span>不平衡: <b id="fcImbalance" style="color:#ffa502;">0</b></span><br>
                         <span>不对中: <b id="fcMisalign" style="color:#ffa502;">0</b></span><br>
                         <span>汽蚀:   <b id="fcCavitation" style="color:#ffa502;">0</b></span><br>
-                        <span>空转:   <b id="fcDryrun" style="color:#ffa502;">0</b></span><br>
                         <span>轴承故障: <b id="fcBearing" style="color:#ffa502;">0</b></span>
                     </div>
                     <div style="flex:1; min-width:120px; font-size:0.95rem;">
@@ -458,7 +457,7 @@
         /* FFT 振动故障类型 (与主控端 fft_analysis.h pump_fault_type_t 保持一致) */
         const FAULT_NAMES = {
             0: '正常', 1: '转子不平衡', 2: '轴不对中',
-            3: '汽蚀', 4: '空转', 5: '轴承故障'
+            3: '汽蚀', 4: '', 5: '轴承故障'
         };
 
         let espOnline = false;
@@ -515,7 +514,6 @@
             document.getElementById('fcImbalance').textContent = '0';
             document.getElementById('fcMisalign').textContent = '0';
             document.getElementById('fcCavitation').textContent = '0';
-            document.getElementById('fcDryrun').textContent = '0';
             document.getElementById('fcBearing').textContent = '0';
             document.getElementById('acVib').textContent = '0';
             document.getElementById('acTemp').textContent = '0';
@@ -826,12 +824,10 @@
             let fcImb = data.fc_imbalance ?? 0;
             let fcMis = data.fc_misalign ?? 0;
             let fcCav = data.fc_cavitation ?? 0;
-            let fcDry = data.fc_dryrun ?? 0;
             let fcBrg = data.fc_bearing ?? 0;
             document.getElementById('fcImbalance').textContent = fcImb;
             document.getElementById('fcMisalign').textContent = fcMis;
             document.getElementById('fcCavitation').textContent = fcCav;
-            document.getElementById('fcDryrun').textContent = fcDry;
             document.getElementById('fcBearing').textContent = fcBrg;
             document.getElementById('acVib').textContent = data.ac_vib ?? 0;
             document.getElementById('acTemp').textContent = data.ac_temp ?? 0;
@@ -842,7 +838,6 @@
             if (fcImb >= MAINT_THRESHOLD) maintSuggestions.push({ cnt: fcImb, text: '建议检查叶轮平衡' });
             if (fcMis >= MAINT_THRESHOLD) maintSuggestions.push({ cnt: fcMis, text: '建议检查联轴器对中' });
             if (fcCav >= MAINT_THRESHOLD) maintSuggestions.push({ cnt: fcCav, text: '建议检查进口压力/液位' });
-            if (fcDry >= MAINT_THRESHOLD) maintSuggestions.push({ cnt: fcDry, text: '建议检查供水管路' });
             if (fcBrg >= MAINT_THRESHOLD) maintSuggestions.push({ cnt: fcBrg, text: '建议维修/更换轴承' });
             let maintBanner = document.getElementById('maintBanner');
             if (maintSuggestions.length > 0) {
