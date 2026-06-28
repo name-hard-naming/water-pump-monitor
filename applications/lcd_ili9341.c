@@ -21,10 +21,10 @@
 _lcd_dev lcddev;
 
 // ==================== 寄存器直接操作宏 ====================
-#define GPIOC_BSRR      (*(volatile uint32_t *)(0x40020818))
-#define GPIOC_IDR       (*(volatile uint32_t *)(0x40020810))
-#define GPIOB_BSRR      (*(volatile uint32_t *)(0x40020418))
-#define GPIOC_OSPEEDR   (*(volatile uint32_t *)(0x40020808))
+#define GPIOG_BSRR      (*(volatile uint32_t *)(0x40021818))
+#define GPIOG_IDR       (*(volatile uint32_t *)(0x40021810))
+#define GPIOG_OSPEEDR   (*(volatile uint32_t *)(0x40021808))
+#define GPIOE_BSRR      (*(volatile uint32_t *)(0x40021018))
 
 #ifndef SOFT_SPI_SCK_PIN
 #define SOFT_SPI_SCK_PIN    GET_PIN(G, 2)
@@ -32,11 +32,11 @@ _lcd_dev lcddev;
 #define SOFT_SPI_MISO_PIN   GET_PIN(G, 3)
 #endif
 
-#define SOFT_SPI_SCK_H()    GPIOC_BSRR = (1 << 10)
-#define SOFT_SPI_SCK_L()    GPIOC_BSRR = (1 << (10 + 16))
-#define SOFT_SPI_MOSI_H()   GPIOC_BSRR = (1 << 12)
-#define SOFT_SPI_MOSI_L()   GPIOC_BSRR = (1 << (12 + 16))
-#define SOFT_SPI_MISO_VAL() ((GPIOC_IDR & (1 << 11)) ? 1 : 0)
+#define SOFT_SPI_SCK_H()    GPIOG_BSRR = (1 << 2)
+#define SOFT_SPI_SCK_L()    GPIOG_BSRR = (1 << (2 + 16))
+#define SOFT_SPI_MOSI_H()   GPIOG_BSRR = (1 << 4)
+#define SOFT_SPI_MOSI_L()   GPIOG_BSRR = (1 << (4 + 16))
+#define SOFT_SPI_MISO_VAL() ((GPIOG_IDR & (1 << 3)) ? 1 : 0)
 
 // ==================== 快读 DC/CS/RES/BLK 引脚操作（BSRR 直写替代 rt_pin_write） ====================
 #undef LCD_DC_CLR
@@ -46,13 +46,13 @@ _lcd_dev lcddev;
 #undef LCD_RES_CLR
 #undef LCD_RES_SET
 #undef LCD_BLK_CLR
-#define LCD_DC_CLR  GPIOB_BSRR = (1 << (14 + 16))   /* PB14 → low */
-#define LCD_DC_SET  GPIOB_BSRR = (1 << 14)           /* PB14 → high */
-#define LCD_CS_CLR  GPIOB_BSRR = (1 << (13 + 16))   /* PB13 → low */
-#define LCD_CS_SET  GPIOB_BSRR = (1 << 13)           /* PB13 → high */
-#define LCD_RES_CLR GPIOB_BSRR = (1 << (12 + 16))   /* PB12 → low */
-#define LCD_RES_SET GPIOB_BSRR = (1 << 12)           /* PB12 → high */
-#define LCD_BLK_CLR GPIOB_BSRR = (1 << 15)           /* PB15 → high, 开背光 */
+#define LCD_DC_CLR  GPIOE_BSRR = (1 << (9 + 16))    /* PE9 → low */
+#define LCD_DC_SET  GPIOE_BSRR = (1 << 9)            /* PE9 → high */
+#define LCD_CS_CLR  GPIOE_BSRR = (1 << (7 + 16))    /* PE7 → low */
+#define LCD_CS_SET  GPIOE_BSRR = (1 << 7)            /* PE7 → high */
+#define LCD_RES_CLR GPIOE_BSRR = (1 << (8 + 16))    /* PE8 → low */
+#define LCD_RES_SET GPIOE_BSRR = (1 << 8)            /* PE8 → high */
+#define LCD_BLK_CLR GPIOE_BSRR = (1 << 10)           /* PE10 → high, 开背光 */
 
 // ==================== 时序控制 ====================
 
@@ -62,9 +62,9 @@ static void soft_spi_init_gpio(void)
     rt_pin_mode(SOFT_SPI_MOSI_PIN, PIN_MODE_OUTPUT);
     rt_pin_mode(SOFT_SPI_MISO_PIN, PIN_MODE_INPUT);
 
-    /* 设置 PC10(SCK) 和 PC12(MOSI) 为最高输出速度（OSPEEDR = 0b11），
+    /* 设置 PG2(SCK) 和 PG4(MOSI) 为最高输出速度（OSPEEDR = 0b11），
        减少 GPIO 上升/下降沿时间，波形更锐利，支持更高 SPI 速率 */
-    GPIOC_OSPEEDR |= (3 << 20) | (3 << 24);
+    GPIOG_OSPEEDR |= (3 << 4) | (3 << 8);
 
     SOFT_SPI_SCK_H();   /* 空闲高电平 */
     SOFT_SPI_MOSI_H();
@@ -96,7 +96,7 @@ static uint8_t soft_spi_transfer_safe(uint8_t tx)
 __attribute__((always_inline))
 static inline void spi_send_byte_asm(uint8_t tx)
 {
-    volatile uint32_t * const bsrr = &GPIOC_BSRR;
+    volatile uint32_t * const bsrr = &GPIOG_BSRR;
     __asm__ volatile (
         "uxtb   %[tx], %[tx]         \n\t"
         "lsls   %[tx], %[tx], #24    \n\t"  /* 字节移到 bit31..24，MSB 对齐到 C 移出位 */
@@ -114,8 +114,8 @@ static inline void spi_send_byte_asm(uint8_t tx)
         "bne    1b                   \n\t"  /* 8 次循环 */
         : [tx] "+l" (tx)
         : [bs] "l" (bsrr),
-          [mh] "l" (1U << 12), [ml] "l" (1U << (12 + 16)),
-          [sh] "l" (1U << 10),  [sl] "l" (1U << (10 + 16))
+          [mh] "l" (1U << 4), [ml] "l" (1U << (4 + 16)),
+          [sh] "l" (1U << 2),  [sl] "l" (1U << (2 + 16))
         : "r4", "memory"
     );
 }

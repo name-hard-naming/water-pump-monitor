@@ -6,7 +6,7 @@
  * Change Logs:
  * Date           Author       Notes
  * 2026-06-04     34069        FT6336G touch driver for PUMP-1 LCD
- *                             - Added INT (PD6) and RST (PD4) pin handling
+ *                             - Added INT (PB14) and RST (PB12) pin handling
  */
 
 #ifndef APPLICATIONS_TOUCH_FT6336_H_
@@ -71,8 +71,8 @@ struct ft6336g_dev {
  * @brief Initialize FT6336G touch controller.
  *
  * Performs:
- *   1. Hardware reset via RST pin (PD4): low pulse → 100ms → release → wait 250ms
- *   2. Configures INT pin (PD6) as input with pull-up
+ *   1. Hardware reset via RST pin (PB12): low pulse → 100ms → release → wait 250ms
+ *   2. Configures INT pin (PB14) as input with pull-up
  *   3. I2C probe at addr 0x38 with retries
  *   4. Sets normal operating mode
  *

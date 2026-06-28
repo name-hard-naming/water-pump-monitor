@@ -1180,9 +1180,9 @@ static void temp_monitor_thread_entry(void *parameter)
 
             /* 传感器故障时跳过报警评估：防止故障期间 temp_raw=0
              * 经消抖后错误地清除温度报警。报警保持，仅用户主动启泵解警。 */
+            int32_t temp_thr = g_sensor.temp_threshold;
             if (!(g_sensor.sensor_fault & SENSOR_FAULT_DS18B20)) {
                 g_sensor.temp_raw = temp;
-                int32_t temp_thr = g_sensor.temp_threshold;
 
                 if (temp >= temp_thr) {
                     /* 温度超标：连续计数消抖（≥2 次才触发） */

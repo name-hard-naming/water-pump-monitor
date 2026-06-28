@@ -246,8 +246,9 @@ static pump_fault_type_t classify_fault(const float32_t *mag, uint32_t bins)
                                   &peak3_amp);
 
     /* ── 5. 高频能量分析 ── */
-    float32_t hf_energy = band_energy(mag, bins, hf_start, nyquist);
-    float32_t hf_ratio  = hf_energy / total_energy;
+    float32_t total_energy = band_energy(mag, bins, FREQ_RESOLUTION, nyquist);
+    float32_t hf_energy    = band_energy(mag, bins, hf_start, nyquist);
+    float32_t hf_ratio     = (total_energy > 0.0f) ? (hf_energy / total_energy) : 0.0f;
 
     /* ── 6. 归一化谐波比 ── */
     float32_t ratio_2x_1x = (peak2_bin >= 0 && peak1_amp > 0.0f)
