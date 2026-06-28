@@ -78,7 +78,8 @@ static EventGroupHandle_t s_wifi_event_group;
 #define FRAME_HEAD_WIFI_CONFIG  0xA55A   /* WiFi 配置帧 */
 
 /* ==================== 从机→主控 子命令码 ==================== */
-#define CMD_THRESHOLD_UPDATE   0x20   /* 网页端阈值更新 */
+#define CMD_THRESHOLD_UPDATE    0x20   /* 网页端阈值更新 */
+#define CMD_FFT_CONFIG_UPDATE   0x21   /* 网页端 FFT 配置更新 */
 
 /* ==================== WiFi 配置响应命令 ==================== */
 #define CMD_WIFI_OK         0x10
@@ -93,7 +94,7 @@ static EventGroupHandle_t s_wifi_event_group;
 #define NVS_KEY_BACK_PASS   "back_pass"
 #define NVS_KEY_CFG_VER     "cfg_ver"
 
-/* ==================== 定长二进制帧结构体 (55 字节 packed) ==================== */
+/* ==================== 定长二进制帧结构体 (64 字节 packed) ==================== */
 typedef struct __attribute__((packed)) {
     uint16_t head;          /* 0xAA55 */
     int16_t  acc_x;
@@ -120,23 +121,28 @@ typedef struct __attribute__((packed)) {
     int16_t  cur_threshold;          /* 电流阈值 (mA) */
     int32_t  temp_threshold;         /* 温度阈值 (0.1°C) */
     uint8_t  threshold_modified;     /* 1=阈值已被用户修改 */
+    uint16_t rpm_1x_min_hz;          /* FFT 1X基频搜索下限 (×10, Hz) */
+    uint16_t rpm_1x_max_hz;          /* FFT 1X基频搜索上限 (×10, Hz) */
+    uint8_t  fft_config_modified;    /* 1=FFT配置已被用户修改 */
+    uint8_t  spare[4];               /* 预留 */
     uint16_t tail;          /* 0x55AA */
-} pump_frame_t;  /* 55 字节 */
+} pump_frame_t;  /* 64 字节 */
 
-/* WiFi 配置帧（与主控端 wifi_config_frame_t 内存布局一致，55 字节） */
+/* WiFi 配置帧（与主控端 wifi_config_frame_t 内存布局一致，64 字节） */
 typedef struct __attribute__((packed)) {
     uint16_t head;          /* 0xA55A */
     uint8_t  total_len;     /* SSID + '\0' + Password 总长度 */
     uint8_t  seq;           /* 0xFF = 单帧, 0x00..0xFE = 分包序号 */
     uint8_t  payload[49];   /* SSID\0Password */
+    uint8_t  spare[9];      /* 扩展至 64 字节 */
     uint16_t tail;          /* 0x5AA5 */
-} wifi_config_frame_t;  /* 55 字节 */
+} wifi_config_frame_t;  /* 64 字节 */
 
-/* SPI 接收联合体（同一 55 字节缓冲区，按帧类型解释） */
+/* SPI 接收联合体（同一 64 字节缓冲区，按帧类型解释） */
 typedef union {
     pump_frame_t        sensor;
     wifi_config_frame_t wifi_cfg;
-    uint8_t             raw[55];
+    uint8_t             raw[64];
 } spi_recv_union_t;
 
 /* ==================== 全局变量 ==================== */
@@ -174,6 +180,13 @@ static int16_t     g_web_cur_threshold    = 0;      /* 网页端设定的电流�
 static int32_t     g_web_temp_threshold   = 0;      /* 网页端设定的温度阈值 (0.1°C) */
 static int         g_threshold_retries    = 0;      /* 阈值重发计数 */
 #define THRESHOLD_RETRY_MAX    10                   /* 最多重发 10 次 */
+
+/* 网页端 FFT 配置更新相关 */
+static bool        g_fft_config_pending   = false;  /* 有待发送给主控的 FFT 配置更新 */
+static uint16_t    g_web_rpm_1x_min_hz    = 0;      /* 网页端设定的 1X 下限 (×10 Hz) */
+static uint16_t    g_web_rpm_1x_max_hz    = 0;      /* 网页端设定的 1X 上限 (×10 Hz) */
+static int         g_fft_config_retries    = 0;      /* FFT 配置重发计数 */
+#define FFT_CONFIG_RETRY_MAX  10                    /* 最多重发 10 次 */
 
 /* ==================== 前向声明 ==================== */
 static void process_wifi_config(void);
@@ -439,6 +452,20 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
                     parsed = true;
                 }
 
+                /* FFT 配置字段 (rpm_1x_min_hz / rpm_1x_max_hz, 单位 ×10 Hz) */
+                uint16_t rpm_min = 0, rpm_max = 0;
+                bool fft_parsed = false;
+                p = strstr(data, "\"rpm_1x_min_hz\"");
+                if (p) {
+                    p = strchr(p, ':');
+                    if (p) { rpm_min = (uint16_t)strtoul(p + 1, NULL, 10); fft_parsed = true; }
+                }
+                p = strstr(data, "\"rpm_1x_max_hz\"");
+                if (p) {
+                    p = strchr(p, ':');
+                    if (p) { rpm_max = (uint16_t)strtoul(p + 1, NULL, 10); fft_parsed = true; }
+                }
+
                 if (parsed) {
                     if (xSemaphoreTake(g_wifi_cfg_mutex, portMAX_DELAY) == pdTRUE) {
                         g_web_vib_threshold  = vib;
@@ -450,6 +477,17 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
                     }
                     ESP_LOGI(TAG, "Threshold update from web: vib=%lu cur=%d tmp=%ld",
                              (unsigned long)vib, (int)cur, (long)tmp);
+                }
+                if (fft_parsed) {
+                    if (xSemaphoreTake(g_wifi_cfg_mutex, portMAX_DELAY) == pdTRUE) {
+                        g_web_rpm_1x_min_hz   = rpm_min;
+                        g_web_rpm_1x_max_hz   = rpm_max;
+                        g_fft_config_pending   = true;
+                        g_fft_config_retries    = FFT_CONFIG_RETRY_MAX;
+                        xSemaphoreGive(g_wifi_cfg_mutex);
+                    }
+                    ESP_LOGI(TAG, "FFT config from web: rpm_1x_min=%u.%u Hz, rpm_1x_max=%u.%u Hz",
+                             rpm_min / 10, rpm_min % 10, rpm_max / 10, rpm_max % 10);
                 }
             }
             /* ── WiFi 配置 (/pump/wificonfig) ── */
@@ -530,7 +568,7 @@ static void spi_slave_task(void *pvParameters)
     spi_recv_union_t local_recv;
     /* SPI 从机响应帧 (55B): head(2) + cmd(1) + sub_cmd(1) + vib_thr(4) + cur_thr(2)
      *                      + temp_thr(4) + reserve(39) + tail(2) */
-    uint8_t send_buf[55] = {0};
+    uint8_t send_buf[64] = {0};
 
     while (1) {
         memset(send_buf, 0, sizeof(send_buf));
@@ -601,14 +639,46 @@ static void spi_slave_task(void *pvParameters)
             }
         }
 
-        /* tail = 0xAA55 (小端序: 低字节在前) at offset 53..54 */
-        send_buf[53] = 0x55;  /* tail low byte */
-        send_buf[54] = 0xAA;  /* tail high byte */
+        /* 检查是否有网页端 FFT 配置更新需要发送给主控 */
+        {
+            bool has_fft_cfg = false;
+            uint16_t rpm_min = 0, rpm_max = 0;
+            if (xSemaphoreTake(g_wifi_cfg_mutex, 0) == pdTRUE) {
+                if (g_fft_config_pending) {
+                    has_fft_cfg = true;
+                    rpm_min = g_web_rpm_1x_min_hz;
+                    rpm_max = g_web_rpm_1x_max_hz;
+                    g_fft_config_retries--;
+                    if (g_fft_config_retries <= 0) {
+                        g_fft_config_pending = false;
+                        ESP_LOGI(TAG, "[FFT-CFG] Retries exhausted, cleared");
+                    }
+                }
+                xSemaphoreGive(g_wifi_cfg_mutex);
+            }
+            if (has_fft_cfg) {
+                send_buf[3] = CMD_FFT_CONFIG_UPDATE;  /* sub_cmd = 0x21 */
+                /* rpm_1x_min_hz (uint16_t LE) at offset 14..15 */
+                send_buf[14] = (uint8_t)(rpm_min & 0xFF);
+                send_buf[15] = (uint8_t)((rpm_min >> 8) & 0xFF);
+                /* rpm_1x_max_hz (uint16_t LE) at offset 16..17 */
+                send_buf[16] = (uint8_t)(rpm_max & 0xFF);
+                send_buf[17] = (uint8_t)((rpm_max >> 8) & 0xFF);
+                ESP_LOGI(TAG, "[FFT-CFG] Sending update to master: "
+                         "rpm_1x_min=%u.%u Hz, rpm_1x_max=%u.%u Hz (retries_left=%d)",
+                         rpm_min / 10, rpm_min % 10, rpm_max / 10, rpm_max % 10,
+                         g_fft_config_retries);
+            }
+        }
+
+        /* tail = 0xAA55 (小端序: 低字节在前) at offset 62..63 */
+        send_buf[62] = 0x55;  /* tail low byte */
+        send_buf[63] = 0xAA;  /* tail high byte */
 
         memset(&local_recv, 0, sizeof(local_recv));
 
         spi_slave_transaction_t trans = {
-            .length    = sizeof(pump_frame_t) * 8,  /* 55 × 8 = 440 bits */
+            .length    = sizeof(pump_frame_t) * 8,  /* 64 × 8 = 512 bits */
             .tx_buffer = send_buf,
             .rx_buffer = &local_recv,
         };
@@ -722,7 +792,7 @@ static void spi_slave_task(void *pvParameters)
                 {
                     static uint8_t   last_pump_state   = 0xFF;
                     static TickType_t last_sync_tick    = 0;
-                    #define PUMP_SYNC_COOLDOWN_MS  2000
+                    #define PUMP_SYNC_COOLDOWN_MS  1000
 
                     if (last_pump_state == 0xFF) {
                         /* 首次收到有效帧：仅记录初始状态，不同步 pump_cmd */
@@ -818,11 +888,14 @@ static void mqtt_report_task(void *pvParameters)
                      (unsigned long)tx_snapshot.runtime_seconds,
                      tx_snapshot.alarm_cnt_vib, tx_snapshot.alarm_cnt_temp);
 
-            /* ── 设备运行状态判定 ── */
+            /* ── 设备运行状态判定 ──
+             * 仅真正的传感器报警算"故障报警"，ALARM_REASON_LOCAL 是用户主动操作 */
             const char *status_str;
+            uint8_t sensor_alarm = tx_snapshot.alarm_reason &
+                                   (ALARM_REASON_VIB | ALARM_REASON_TEMP | ALARM_REASON_CUR);
             if (tx_snapshot.sensor_fault != 0) {
                 status_str = "传感器异常";
-            } else if (tx_snapshot.alarm_reason != 0) {
+            } else if (sensor_alarm != 0) {
                 status_str = "故障报警";
             } else if (tx_snapshot.pump_state & 0x7F) {
                 status_str = "正常运行";
@@ -830,10 +903,12 @@ static void mqtt_report_task(void *pvParameters)
                 status_str = "已停止";
             }
 
-            /* ── 停机原因（含本地按钮停止） ── */
+            /* ── 停机原因（区分传感器报警/本地按钮/远程控制） ── */
             const char *stop_reason_str = "";
-            if (tx_snapshot.alarm_reason == ALARM_REASON_LOCAL) {
+            if (tx_snapshot.alarm_reason & ALARM_REASON_LOCAL) {
                 stop_reason_str = "本地按钮停止";
+            } else if (sensor_alarm != 0 && !(tx_snapshot.pump_state & 0x7F)) {
+                stop_reason_str = "传感器报警停机";
             } else if (tx_snapshot.alarm_reason == 0 && !(tx_snapshot.pump_state & 0x7F)) {
                 stop_reason_str = "远程控制停止";
             }
@@ -860,7 +935,7 @@ static void mqtt_report_task(void *pvParameters)
                                     ? fault_names[tx_snapshot.fault_type]
                                     : "unknown";
 
-            /* ── 构建扩展 JSON（含阈值字段，网页端可直接显示和修改） ── */
+            /* ── 构建扩展 JSON（含阈值+FFT配置字段，网页端可直接显示和修改） ── */
             snprintf(json_pub_buf, sizeof(json_pub_buf),
                 "{\"acc_x\":%d,\"acc_y\":%d,\"acc_z\":%d,\"sq_sum\":%lu,"
                 "\"temp\":%d,\"cur_ma\":%d,\"voltage_mv\":%u,\"power_mw\":%u,"
@@ -874,6 +949,7 @@ static void mqtt_report_task(void *pvParameters)
                 "\"stop_reason\":\"%s\","
                 "\"vib_threshold\":%lu,\"cur_threshold\":%d,\"temp_threshold\":%ld,"
                 "\"threshold_modified\":%u,"
+                "\"rpm_1x_min_hz\":%u,\"rpm_1x_max_hz\":%u,\"fft_config_modified\":%u,"
                 "\"unit\":\"pump_01\"}",
                 tx_snapshot.acc_x, tx_snapshot.acc_y, tx_snapshot.acc_z,
                 (unsigned long)tx_snapshot.sq_sum,
@@ -891,7 +967,10 @@ static void mqtt_report_task(void *pvParameters)
                 (unsigned long)tx_snapshot.vib_threshold,
                 (int)tx_snapshot.cur_threshold,
                 (long)tx_snapshot.temp_threshold,
-                (unsigned int)tx_snapshot.threshold_modified);
+                (unsigned int)tx_snapshot.threshold_modified,
+                (unsigned int)tx_snapshot.rpm_1x_min_hz,
+                (unsigned int)tx_snapshot.rpm_1x_max_hz,
+                (unsigned int)tx_snapshot.fft_config_modified);
 
             if (mqtt_client != NULL) {
                 esp_mqtt_client_publish(mqtt_client, MQTT_TOPIC_PUB, json_pub_buf, 0, 1, 0);
@@ -948,7 +1027,7 @@ static void spi_slave_init(void)
         .sclk_io_num = SPI_SLAVE_SCLK,
         .quadwp_io_num = -1,
         .quadhd_io_num = -1,
-        .max_transfer_sz = sizeof(pump_frame_t),  /* 55 bytes */
+        .max_transfer_sz = sizeof(pump_frame_t),  /* 64 bytes */
         .flags = 0,
     };
     spi_slave_interface_config_t slave_cfg = {
