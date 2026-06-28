@@ -22,10 +22,10 @@
 
 /* INT & RST GPIO pins (can be overridden in board.h) */
 #ifndef FT6336G_INT_PIN
-#define FT6336G_INT_PIN   GET_PIN(D, 6)
+#define FT6336G_INT_PIN   GET_PIN(B, 14)
 #endif
 #ifndef FT6336G_RST_PIN
-#define FT6336G_RST_PIN   GET_PIN(D, 4)
+#define FT6336G_RST_PIN   GET_PIN(B, 12)
 #endif
 
 /* Register definitions */

@@ -95,14 +95,14 @@ extern "C"
 
 #define BSP_USING_I2C2
 #ifdef BSP_USING_I2C2
-#define BSP_I2C2_SCL_PIN    GET_PIN(B, 10)
-#define BSP_I2C2_SDA_PIN    GET_PIN(B, 11)
+#define BSP_I2C2_SCL_PIN    GET_PIN(A, 9)
+#define BSP_I2C2_SDA_PIN    GET_PIN(A, 8)
 #endif
 
 #define BSP_USING_I2C3
 #ifdef BSP_USING_I2C3
-#define BSP_I2C3_SCL_PIN    GET_PIN(D, 5)
-#define BSP_I2C3_SDA_PIN    GET_PIN(D, 7)
+#define BSP_I2C3_SCL_PIN    GET_PIN(B, 13)
+#define BSP_I2C3_SDA_PIN    GET_PIN(B, 15)
 #endif
 
 /*-------------------------- I2C CONFIG END --------------------------*/
