@@ -21,6 +21,9 @@ struct pump_display_data {
     int      temp_alarm;      /* 温度报警标志 */
     int      cur_alarm;       /* 电流报警标志 */
     int32_t  vib_sq_sum;      /* 振动加速度平方和 */
+    int16_t  acc_x;          /* MPU6050 X轴加速度 mg */
+    int16_t  acc_y;          /* MPU6050 Y轴加速度 mg */
+    int16_t  acc_z;          /* MPU6050 Z轴加速度 mg */
     int32_t  temp_raw;        /* 温度 0.1°C */
     int      cur_ma;          /* 电流 mA */
     uint8_t  alarm_reason;    /* 报警原因位标志 (ALARM_REASON_VIB|TEMP|CUR) */

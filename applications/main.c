@@ -520,6 +520,9 @@ static void lcd_display_update(void)
     disp.temp_alarm   = g_sensor.temp_alarm;
     disp.cur_alarm    = g_sensor.cur_alarm;
     disp.vib_sq_sum   = g_sensor.vib_sq_sum;
+    disp.acc_x        = g_sensor.accel.x;
+    disp.acc_y        = g_sensor.accel.y;
+    disp.acc_z        = g_sensor.accel.z;
     disp.temp_raw     = g_sensor.temp_raw;
     disp.alarm_reason = g_sensor.alarm_reason;
     disp.sensor_fault = g_sensor.sensor_fault;

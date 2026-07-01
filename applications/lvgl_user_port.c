@@ -175,7 +175,9 @@ LV_FONT_DECLARE(my_font_chinese_16);
 /* ---- 图表历史缓冲区（50 点，ext_y_array 外部数组，LVGL 直接读取） ---- */
 #define CHART_POINT_CNT  50
 
-static lv_coord_t vib_history[CHART_POINT_CNT];   /* vib_sq_sum / 10000 */
+static lv_coord_t acc_x_hist[CHART_POINT_CNT];  /* acc_x (mg) */
+static lv_coord_t acc_y_hist[CHART_POINT_CNT];  /* acc_y (mg) */
+static lv_coord_t acc_z_hist[CHART_POINT_CNT];  /* acc_z (mg) */
 static lv_coord_t temp_history[CHART_POINT_CNT];  /* temp_raw / 10 (°C) */
 static lv_coord_t cur_history[CHART_POINT_CNT];   /* cur_ma (mA) */
 
@@ -205,7 +207,7 @@ static lv_obj_t *maint_label;
 
 /* Charts */
 static lv_obj_t *g_chart_vib;
-static lv_chart_series_t *g_ser_vib, *g_ser_vib_thr;
+static lv_chart_series_t *g_ser_acc_x, *g_ser_acc_y, *g_ser_acc_z;
 static lv_obj_t *g_chart_tc;         /* 温/电 双Y轴图 */
 static lv_chart_series_t *g_ser_temp, *g_ser_cur;
 static lv_obj_t *g_chart_fft;        /* FFT 柱状图 */
@@ -218,9 +220,6 @@ static lv_obj_t *g_lbl_tc_val;       /* 温/电图上方 */
 
 /* 报警上升沿 + 阈值缓存 */
 static int prev_alarm_active = 0;
-static uint32_t cached_vib_thr = 0;
-static int16_t  cached_cur_thr = 0;
-static int32_t  cached_tmp_thr = 0;
 
 /* FFT 柱状图 Y 轴自适应 */
 static lv_coord_t fft_y_max = 10;
@@ -491,29 +490,37 @@ static void create_tab_vib(void)
 
     /* 当前值标签 */
     g_lbl_vib_val = lv_label_create(p);
-    lv_label_set_text(g_lbl_vib_val, "振动: ----");
+    lv_label_set_text(g_lbl_vib_val, "X:---- Y:---- Z:----");
     lv_obj_set_style_text_font(g_lbl_vib_val, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(g_lbl_vib_val, lv_color_hex(0xFFFFFF), 0);
     lv_obj_align(g_lbl_vib_val, LV_ALIGN_TOP_MID, 0, 4);
 
-    /* 折线图 */
+    /* 三轴折线图（范围 ±4000 mg，覆盖 ±8g 量程） */
     g_chart_vib = lv_chart_create(p);
     lv_obj_set_size(g_chart_vib, 230, 220);
     lv_obj_align(g_chart_vib, LV_ALIGN_TOP_MID, 0, 24);
     lv_chart_set_type(g_chart_vib, LV_CHART_TYPE_LINE);
     lv_chart_set_point_count(g_chart_vib, CHART_POINT_CNT);
-    lv_chart_set_range(g_chart_vib, LV_CHART_AXIS_PRIMARY_Y, 0, 500);
+    lv_chart_set_range(g_chart_vib, LV_CHART_AXIS_PRIMARY_Y, -4000, 4000);
     lv_chart_set_update_mode(g_chart_vib, LV_CHART_UPDATE_MODE_SHIFT);
-    lv_chart_set_div_line_count(g_chart_vib, 4, 10);
+    lv_chart_set_div_line_count(g_chart_vib, 5, 10);
 
-    /* 数据系列（绿色） */
-    g_ser_vib = lv_chart_add_series(g_chart_vib, lv_color_hex(0x00DD00), LV_CHART_AXIS_PRIMARY_Y);
-    lv_chart_set_ext_y_array(g_chart_vib, g_ser_vib, vib_history);
-    lv_chart_set_all_value(g_chart_vib, g_ser_vib, LV_CHART_POINT_NONE);
+    /* X 轴 — 红色 */
+    g_ser_acc_x = lv_chart_add_series(g_chart_vib, lv_color_hex(0xFF4444), LV_CHART_AXIS_PRIMARY_Y);
+    lv_chart_set_ext_y_array(g_chart_vib, g_ser_acc_x, acc_x_hist);
+    lv_chart_set_all_value(g_chart_vib, g_ser_acc_x, LV_CHART_POINT_NONE);
 
-    /* 阈值线（红色） */
-    g_ser_vib_thr = lv_chart_add_series(g_chart_vib, lv_color_hex(0xFF3333), LV_CHART_AXIS_PRIMARY_Y);
-    /* hide points, line only */
+    /* Y 轴 — 绿色 */
+    g_ser_acc_y = lv_chart_add_series(g_chart_vib, lv_color_hex(0x44DD44), LV_CHART_AXIS_PRIMARY_Y);
+    lv_chart_set_ext_y_array(g_chart_vib, g_ser_acc_y, acc_y_hist);
+    lv_chart_set_all_value(g_chart_vib, g_ser_acc_y, LV_CHART_POINT_NONE);
+
+    /* Z 轴 — 蓝色 */
+    g_ser_acc_z = lv_chart_add_series(g_chart_vib, lv_color_hex(0x4488FF), LV_CHART_AXIS_PRIMARY_Y);
+    lv_chart_set_ext_y_array(g_chart_vib, g_ser_acc_z, acc_z_hist);
+    lv_chart_set_all_value(g_chart_vib, g_ser_acc_z, LV_CHART_POINT_NONE);
+
+    /* 隐藏数据点标记，只保留连线 */
     lv_obj_set_style_size(g_chart_vib, 0, LV_PART_INDICATOR);
 }
 
@@ -634,20 +641,12 @@ static void display_refresh(void)
     d = g_disp;
     rt_mutex_release(g_disp_mutex);
 
-    /* ===== 图表数据推送（每个周期都推） ===== */
+    /* ===== 图表数据推送 ===== */
 
-    /* 振动（/10000 适应 int16） */
-    lv_chart_set_next_value(g_chart_vib, g_ser_vib,
-        (lv_coord_t)(d.vib_sq_sum / 10000));
-
-    /* 阈值线更新（仅在阈值改变时） */
-    if (d.vib_threshold != cached_vib_thr) {
-        cached_vib_thr = d.vib_threshold;
-        lv_coord_t thr_val = (lv_coord_t)(d.vib_threshold / 10000);
-        if (thr_val < 0) thr_val = 0;
-        if (thr_val > 500) thr_val = 500;
-        lv_chart_set_all_value(g_chart_vib, g_ser_vib_thr, thr_val);
-    }
+    /* 三轴加速度（mg 原始值） */
+    lv_chart_set_next_value(g_chart_vib, g_ser_acc_x, (lv_coord_t)d.acc_x);
+    lv_chart_set_next_value(g_chart_vib, g_ser_acc_y, (lv_coord_t)d.acc_y);
+    lv_chart_set_next_value(g_chart_vib, g_ser_acc_z, (lv_coord_t)d.acc_z);
 
     /* 温度（0.1°C → °C） */
     lv_chart_set_next_value(g_chart_tc, g_ser_temp,
@@ -659,11 +658,12 @@ static void display_refresh(void)
 
     /* 振动图标签 */
     {
-        char buf[32];
+        char buf[48];
         if (d.sensor_fault & SENSOR_FAULT_MPU6050) {
-            rt_snprintf(buf, sizeof(buf), "振动: 故障");
+            rt_snprintf(buf, sizeof(buf), "X:故障 Y:故障 Z:故障");
         } else {
-            rt_snprintf(buf, sizeof(buf), "振动: %d", (int)d.vib_sq_sum);
+            rt_snprintf(buf, sizeof(buf), "X:%-5d Y:%-5d Z:%-5d",
+                        (int)d.acc_x, (int)d.acc_y, (int)d.acc_z);
         }
         lv_label_set_text(g_lbl_vib_val, buf);
     }
