@@ -35,7 +35,7 @@
 /* ==================== 报警阈值宏定义 ==================== */
 #define VIB_ALARM_THRESHOLD     1200000    /* 振动加速度平方和 (x²+y²+z²)，超过触发 */
 #define TEMP_ALARM_THRESHOLD    270        /* 温度 0.1°C (250=25.0°C)，超过触发 */
-#define CUR_ALARM_THRESHOLD     200        /* 电流 mA (200=0.200A)，低于或等于触发 */
+#define CUR_ALARM_THRESHOLD     1500       /* 电流 mA (1500=1.5A)，低于或等于触发 */
 
 /* 温度传感器数据过滤（防止 OneWire 时序被抢占导致的毛刺） */
 #define TEMP_MAX_DELTA          100        /* 两次采样间最大允许变化 10.0°C（0.1°C单位） */

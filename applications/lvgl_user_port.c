@@ -502,7 +502,7 @@ static void create_tab_vib(void)
     lv_obj_align(g_chart_vib, LV_ALIGN_TOP_MID, 0, 24);
     lv_chart_set_type(g_chart_vib, LV_CHART_TYPE_LINE);
     lv_chart_set_point_count(g_chart_vib, CHART_POINT_CNT);
-    lv_chart_set_range(g_chart_vib, LV_CHART_AXIS_PRIMARY_Y, 0, 200);
+    lv_chart_set_range(g_chart_vib, LV_CHART_AXIS_PRIMARY_Y, 0, 500);
     lv_chart_set_update_mode(g_chart_vib, LV_CHART_UPDATE_MODE_SHIFT);
     lv_chart_set_div_line_count(g_chart_vib, 4, 10);
 
@@ -538,7 +538,7 @@ static void create_tab_temp_cur(void)
     lv_chart_set_type(g_chart_tc, LV_CHART_TYPE_LINE);
     lv_chart_set_point_count(g_chart_tc, CHART_POINT_CNT);
     lv_chart_set_range(g_chart_tc, LV_CHART_AXIS_PRIMARY_Y, 0, 80);
-    lv_chart_set_range(g_chart_tc, LV_CHART_AXIS_SECONDARY_Y, 0, 2000);
+    lv_chart_set_range(g_chart_tc, LV_CHART_AXIS_SECONDARY_Y, 0, 3000);
     lv_chart_set_update_mode(g_chart_tc, LV_CHART_UPDATE_MODE_SHIFT);
     lv_chart_set_div_line_count(g_chart_tc, 4, 10);
 
@@ -645,7 +645,7 @@ static void display_refresh(void)
         cached_vib_thr = d.vib_threshold;
         lv_coord_t thr_val = (lv_coord_t)(d.vib_threshold / 10000);
         if (thr_val < 0) thr_val = 0;
-        if (thr_val > 200) thr_val = 200;
+        if (thr_val > 500) thr_val = 500;
         lv_chart_set_all_value(g_chart_vib, g_ser_vib_thr, thr_val);
     }
 
