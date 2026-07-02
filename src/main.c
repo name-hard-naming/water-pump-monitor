@@ -168,8 +168,6 @@ static int         g_wifi_result_retries  = 0;      /* 结果重发计数（确�
 #define WIFI_RESULT_RETRY_MAX   5                   /* 最多重发 5 次 */
 static char        g_new_ssid[33]         = {0};    /* 新 WiFi SSID（最多 32 字符） */
 static char        g_new_pass[33]         = {0};    /* 新 WiFi 密码（最多 32 字符） */
-static char        g_back_ssid[33]        = {0};    /* 备份旧 SSID */
-static char        g_back_pass[33]        = {0};    /* 备份旧密码 */
 static SemaphoreHandle_t g_wifi_cfg_mutex = NULL;   /* 保护 WiFi 配置数据 */
 static bool        g_wifi_got_ip_flag     = false;  /* IP 获取标志（由事件回调设置） */
 
@@ -232,23 +230,6 @@ static void nvs_save_backup_wifi(const char *ssid, const char *pass)
         nvs_commit(handle);
         nvs_close(handle);
     }
-}
-
-static esp_err_t nvs_load_backup_wifi(char *ssid_out, size_t ssid_len,
-                                       char *pass_out, size_t pass_len)
-{
-    nvs_handle_t handle;
-    esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READONLY, &handle);
-    if (err != ESP_OK) return err;
-
-    size_t len = ssid_len;
-    err = nvs_get_str(handle, NVS_KEY_BACK_SSID, ssid_out, &len);
-    if (err != ESP_OK) { nvs_close(handle); return err; }
-
-    len = pass_len;
-    err = nvs_get_str(handle, NVS_KEY_BACK_PASS, pass_out, &len);
-    nvs_close(handle);
-    return err;
 }
 
 /* ==================== 字符校验 ==================== */
@@ -839,7 +820,7 @@ static void mqtt_report_task(void *pvParameters)
 {
     ESP_LOGI(TAG, "[MQTT Task] Started on Core %d", xPortGetCoreID());
     pump_frame_t tx_snapshot;
-    char json_pub_buf[640];  /* 扩展以容纳阈值字段 */
+    char json_pub_buf[1024];  /* 扩展以容纳阈值字段 */
     TickType_t last_offline_heartbeat = 0;
 
     while (1) {
