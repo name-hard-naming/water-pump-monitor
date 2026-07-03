@@ -243,6 +243,9 @@ void lcd_request_start(void)
         g_sensor.alarm_active     = 0;
         g_sensor.alarm_reason     = 0;
         g_sensor.sensor_fault     = 0;
+        g_sensor.vib_alarm        = 0;
+        g_sensor.temp_alarm       = 0;
+        g_sensor.cur_alarm        = 0;
         g_sensor.restart_delay    = 0;
         g_sensor.grace            = 0;
         g_sensor.user_stop_request = 0;
@@ -480,6 +483,9 @@ static void spi_communicate(void)
                         g_sensor.alarm_active     = 0;
                         g_sensor.alarm_reason     = 0;
                         g_sensor.sensor_fault     = 0;
+                        g_sensor.vib_alarm        = 0;
+                        g_sensor.temp_alarm       = 0;
+                        g_sensor.cur_alarm        = 0;
                         g_sensor.restart_delay    = 0;
                         g_sensor.grace            = 0;
                         g_sensor.post_clear_tick  = rt_tick_get();  /* 解警后 2s 保护 */
@@ -570,12 +576,12 @@ static void lcd_display_update(void)
 /*
  * 双模式运行：
  *   正常模式   — 50Hz 采样，阈值比较 + 实时报警，每 200ms SPI+LCD
- *   FFT 采集模式 — 每 ~10s 触发一次，200Hz 采样 256 点 (1.28s)，
+ *   FFT 采集模式 — 每 ~10s 触发一次，400Hz 采样 512 点 (1.28s)，
  *                 执行 FFT → 频谱分析 → 故障诊断 → 更新 fault_type
  *
  * 看门狗保护：
  *   - 每次循环开始喂狗，FFT 分析前后额外喂狗
- *   - FFT 采集期间暂停 SPI+LCD，避免 200Hz 下的 SPI 风暴和互斥锁争用
+ *   - FFT 采集期间暂停 SPI+LCD，避免 400Hz 下的 SPI 风暴和互斥锁争用
  *   - I2C 连续失败时加退避延时，防止死循环饿死其他线程
  *
  * 故障类型通过 g_sensor.fault_type 共享给 LCD/SPI，
@@ -671,15 +677,13 @@ static void vib_monitor_thread_entry(void *parameter)
 
 
 
-            /*执行报警(之前没振动报警并且现在超过阈值)，即使 alarm_active 已置位（如 INA219 重试循环已将硬件恢复
-            正常），也必须调用 alarm_start() 确保继电器/蜂鸣器正确反映
-            本次新产生的振动报警 */
+            /* 振动报警通过统一的 trigger_alarm() 入口，
+               确保继电器/蜂鸣器状态与其他传感器报警一致 */
             if (should_trigger) {
-                should_trigger = 0;//没有必要置零
+                should_trigger = 0;
                 rt_kprintf("[ALARM] Vibration: sq_sum=%ld > threshold=%lu\n",
                            (long)sq, (unsigned long)vib_thr);
-                rt_kprintf("[ALARM] >>> ALARM ON <<<\n");
-                alarm_start();
+                trigger_alarm();
             }
 
 
@@ -693,7 +697,7 @@ static void vib_monitor_thread_entry(void *parameter)
 
 
 
-            /* ── FFT 数据采集（200Hz 突发模式） ── */
+            /* ── FFT 数据采集（400Hz 突发模式） ── */
             if (fft_collecting) {
                 /* 正在采集中 → 存入缓冲区 */
                 fft_buf_x[fft_idx] = (float32_t)accel.x;
@@ -753,16 +757,13 @@ static void vib_monitor_thread_entry(void *parameter)
             }
 
             /* 每 ~200ms 做一次 SPI 通信 + LCD 更新。
-             * 关键修复：FFT 采集期间跳过 SPI+LCD，避免 200Hz 采样率下每 50ms
+             * 关键修复：FFT 采集期间跳过 SPI+LCD，避免 400Hz 采样率下每 50ms
              * 就触发一次 SPI 传输导致互斥锁风暴和看门狗超时。 */
             if (!fft_collecting) {
                 if (++spi_tick >= VIB_SPI_LCD_INTERVAL) {
                     spi_tick = 0;
                     spi_communicate();
                     lcd_display_update();
-                    if (!over_threshold) {//如果不超过阈值，有必要写这行代码吗？？？？？？？？？？？？？？？？？？？？？？？？
-                        try_clear_alarm();
-                    }
                 }
             }
 
@@ -791,9 +792,15 @@ static void vib_monitor_thread_entry(void *parameter)
                             g_sensor.accel.y      = 0;
                             g_sensor.accel.z      = 0;
                             g_sensor.vib_sq_sum   = 0;
+                            /* 传感器故障时清除振动报警标志，避免报警永久卡死 */
+                            g_sensor.vib_alarm    = 0;
+                            g_sensor.alarm_reason &= ~ALARM_REASON_VIB;
                   rt_mutex_release(&g_sensor_mutex);
 
                   mpu6050_reinit();
+
+                  /* 传感器故障后尝试解警（若其他传感器正常则清除全局报警） */
+                  try_clear_alarm();
 
             /* 传感器故障时中止 FFT 采集并喂狗 */
             if (fft_collecting) {
@@ -854,7 +861,13 @@ static void ina219_monitor_thread_entry(void *parameter)
 
             rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
             g_sensor.sensor_fault |= SENSOR_FAULT_INA219;
+            /* 传感器故障时清除电流报警标志，避免报警永久卡死 */
+            g_sensor.cur_alarm     = 0;
+            g_sensor.alarm_reason &= ~ALARM_REASON_CUR;
             rt_mutex_release(&g_sensor_mutex);
+
+            /* 传感器故障后尝试解警（若其他传感器正常则清除全局报警） */
+            try_clear_alarm();
 
             /* 故障时仍做 SPI+LCD 更新（让网页/LCD 显示 INA219 异常） */
             spi_communicate();
@@ -876,7 +889,10 @@ static void ina219_monitor_thread_entry(void *parameter)
                     LOG_E("INA219 read failed after reinit");
                     rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
                     g_sensor.sensor_fault |= SENSOR_FAULT_INA219;
+                    g_sensor.cur_alarm     = 0;
+                    g_sensor.alarm_reason &= ~ALARM_REASON_CUR;
                     rt_mutex_release(&g_sensor_mutex);
+                    try_clear_alarm();
                     spi_communicate();
                     lcd_display_update();
                     rt_thread_mdelay(INA_SAMPLE_PERIOD_MS);
@@ -886,7 +902,10 @@ static void ina219_monitor_thread_entry(void *parameter)
                 LOG_E("INA219 reinit failed after I2C recovery");
                 rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
                 g_sensor.sensor_fault |= SENSOR_FAULT_INA219;
+                g_sensor.cur_alarm     = 0;
+                g_sensor.alarm_reason &= ~ALARM_REASON_CUR;
                 rt_mutex_release(&g_sensor_mutex);
+                try_clear_alarm();
                 spi_communicate();
                 lcd_display_update();
                 rt_thread_mdelay(INA_SAMPLE_PERIOD_MS);
@@ -1110,14 +1129,19 @@ static void temp_monitor_thread_entry(void *parameter)
             /* 每次失败立即重新初始化（OneWire 自带总线复位） */
             ds18b20_reinit();
 
-            /* 设置故障标志（不清除 temp_alarm，保留上一次有效判断），
-               清零温度数据防止 LCD/网页显示脏数据 */
+            /* 设置故障标志，清零温度数据和报警标志，
+               防止故障期间报警永久卡死 */
             rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
             g_sensor.sensor_fault |= SENSOR_FAULT_DS18B20;
-            g_sensor.temp_raw = 0;
+            g_sensor.temp_raw   = 0;
+            g_sensor.temp_alarm = 0;
+            g_sensor.alarm_reason &= ~ALARM_REASON_TEMP;
             rt_mutex_release(&g_sensor_mutex);
 
             temp = last_valid_temp;  /* 保持上一次有效值用于后续判断 */
+
+            /* 传感器故障后尝试解警（若其他传感器正常则清除全局报警） */
+            try_clear_alarm();
 //            spi_communicate();
 //            lcd_display_update();
 //            rt_thread_mdelay(TEMP_SAMPLE_PERIOD_MS);
@@ -1393,7 +1417,7 @@ static void create_threads(void)
  * 线程架构（5 线程 + 事件驱动报警）：
  *
  *   wdt_feed (pri 5,  500ms) — 独立喂狗，不访问任何外设，可抢占全部传感器线程
- *   vib_mon  (pri 8,  20ms)  — MPU6050 @ 50Hz + FFT 200Hz 突发采集
+ *   vib_mon  (pri 8,  20ms)  — MPU6050 @ 50Hz + FFT 400Hz 突发采集
  *   ina_mon  (pri 9,  500ms) — INA219 电参数 + 空转重试循环 + SPI + LCD
  *   main     (pri 10)        — 仅初始化 + 空循环（喂狗+阻塞）
  *   temp_mon (pri 15, 1000ms)— DS18B20 @ 1Hz，超标 → trigger_alarm()
@@ -1405,7 +1429,7 @@ static void create_threads(void)
  *   - vib_mon 线程：每轮循环喂狗 + FFT 分析前后喂狗。
  *   - ina_mon / temp_mon / main：各自在循环中喂狗。
  *   - I2C 连续失败退避：超过 10 次后切换 100ms 间隔，防止死循环。
- *   - FFT 采集期间暂停 SPI+LCD：避免 200Hz 下的 SPI 风暴和互斥锁争用。
+ *   - FFT 采集期间暂停 SPI+LCD：避免 400Hz 下的 SPI 风暴和互斥锁争用。
  */
 int main(void)
 {

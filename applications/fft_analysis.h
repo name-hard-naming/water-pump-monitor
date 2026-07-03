@@ -105,7 +105,7 @@ int fft_analysis_init(const pump_diag_config_t *config);
  * @brief 对三轴振动数据执行 FFT 并判定故障类型
  *
  * @param samples_x/y/z  各轴 FFT_SIZE 个 float32 样本
- * @param sample_count   样本数（必须为 FFT_SIZE=256）
+ * @param sample_count   样本数（必须为 FFT_SIZE=512）
  * @param rpm_estimated  输出：估算转速（RPM），可传 NULL
  * @return 故障类型
  *

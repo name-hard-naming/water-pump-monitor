@@ -15,6 +15,7 @@
 #include "touch_ft6336.h"   /* FT6336G 触摸驱动 */
 #include "wifi_config_ui.h"      /* WiFi 配置页面 */
 #include "threshold_config_ui.h" /* 阈值修改页面 */
+#include "fft_config_ui.h"       /* FFT配置页面 */
 #include <rtthread.h>
 
 /****************************
@@ -231,6 +232,7 @@ static void btn_start_handler(lv_event_t *e);
 static void btn_stop_handler(lv_event_t *e);
 static void btn_wifi_handler(lv_event_t *e);
 static void btn_threshold_handler(lv_event_t *e);
+static void btn_fft_handler(lv_event_t *e);
 
 /****************************
  * 工具函数
@@ -271,6 +273,18 @@ static void create_bottom_bar(void)
     lv_obj_set_style_text_font(time1, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(time1, lv_color_hex(0xFFFFFF), 0);
     lv_obj_align_to(time1, time0, LV_ALIGN_OUT_RIGHT_MID, 2, 0);
+
+    /* 修改FFT按钮 */
+    lv_obj_t *btn_fft = lv_btn_create(g_bottom_bar);
+    lv_obj_set_size(btn_fft, 56, 24);
+    lv_obj_align(btn_fft, LV_ALIGN_RIGHT_MID, -78, 0);
+    lv_obj_set_style_bg_color(btn_fft, lv_color_hex(0x006688), LV_STATE_DEFAULT);
+    lv_obj_add_event_cb(btn_fft, btn_fft_handler, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *lbl_fft = lv_label_create(btn_fft);
+    lv_label_set_text(lbl_fft, "修改FFT");
+    lv_obj_set_style_text_font(lbl_fft, &my_font_chinese_16, 0);
+    lv_obj_set_style_text_color(lbl_fft, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_center(lbl_fft);
 
     /* 修改阈值按钮：右侧 */
     lv_obj_t *btn_thr = lv_btn_create(g_bottom_bar);
@@ -977,6 +991,13 @@ static void btn_threshold_handler(lv_event_t *e)
     threshold_config_ui_show();
 }
 
+static void btn_fft_handler(lv_event_t *e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    if (code != LV_EVENT_CLICKED) return;
+    fft_config_ui_show();
+}
+
 /****************************
  * 主界面初始化
  ****************************/
@@ -1027,4 +1048,5 @@ void lv_user_gui_init(void)
     /* ---- 覆盖页面（初始隐藏） ---- */
     wifi_config_ui_create(lv_scr_act());
     threshold_config_ui_create(lv_scr_act());
+    fft_config_ui_create(lv_scr_act());
 }
