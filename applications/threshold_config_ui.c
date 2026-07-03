@@ -225,7 +225,7 @@ void threshold_config_ui_create(lv_obj_t *parent)
     lv_obj_set_style_border_width(g_page, 0, LV_PART_MAIN);
     lv_obj_set_style_pad_all(g_page, 0, LV_PART_MAIN);
     lv_obj_add_flag(g_page, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_clear_flag(g_page, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_clear_flag(g_page, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_CLICK_FOCUSABLE | LV_OBJ_FLAG_SCROLLABLE);
 
     /* ── 标题 (纯中文) ── */
     {
