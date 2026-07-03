@@ -33,9 +33,9 @@
 #include <rtdbg.h>
 
 /* ==================== 报警阈值宏定义 ==================== */
-#define VIB_ALARM_THRESHOLD     1200000    /* 振动加速度平方和 (x²+y²+z²)，超过触发 */
+#define VIB_ALARM_THRESHOLD     120000000    /* 振动加速度平方和 (x²+y²+z²)，超过触发 */
 #define TEMP_ALARM_THRESHOLD    270        /* 温度 0.1°C (250=25.0°C)，超过触发 */
-#define CUR_ALARM_THRESHOLD     1500       /* 电流 mA (1500=1.5A)，低于或等于触发 */
+#define CUR_ALARM_THRESHOLD     400       /* 电流 mA (1500=1.5A)，低于或等于触发 */
 
 /* 温度传感器数据过滤（防止 OneWire 时序被抢占导致的毛刺） */
 #define TEMP_MAX_DELTA          100        /* 两次采样间最大允许变化 10.0°C（0.1°C单位） */
@@ -65,10 +65,10 @@
 
 /* 空转重试循环参数 */
 #define RESTART_DELAY_CYCLES     6        /* 停泵等待 3s（6 × 500ms） */
-#define RESTART_GRACE_CYCLES     4        /* 重启后冷却 2s（4 × 500ms）后判断 */
+#define RESTART_GRACE_CYCLES     6        /* 冷却期 3s（6 × 500ms），结束后判定空转 */
 #define VIB_SPI_LCD_INTERVAL     10       /* 振动线程每 10 次采样做一次 SPI+LCD（200ms） */
 #define ALARM_MIN_HOLD_TICKS     (RT_TICK_PER_SECOND * 1)       /* 报警强制持续 1s，防停泵后振动消失立即解警 */
-#define POST_CLEAR_GRACE_TICKS   (RT_TICK_PER_SECOND * 2 )  /* 解警后 2s 内不触发空转，等电流爬升并稳定 */
+#define POST_CLEAR_GRACE_TICKS   (RT_TICK_PER_SECOND * 4 )  /* 解警后 4s 内不触发空转，等电流爬升并稳定 */
 #define REMOTE_CMD_COOLDOWN_TICKS (RT_TICK_PER_SECOND * 1)   /* 远程命令冷却期 1s，打破 ESP32 pump_state 反馈振荡 */
 
 /* ==================== 统一共享传感器数据（互斥锁保护） ==================== */
@@ -876,6 +876,30 @@ static void ina219_monitor_thread_entry(void *parameter)
             continue;
         }
 
+        /* ── 定期验证 INA219 CAL 寄存器 ──
+         * 继电器切换的电压瞬态可能导致 INA219 芯片复位、CAL 寄存器归零，
+         * 但 I2C 接口仍响应，不会触发上述 i2c_all_fail 检测。
+         * 之前检查 CONFIG 是错的：我们写的值 0x399F 恰好等于芯片上电默认值，
+         * 芯片复位后 cfg==0x399F==DEFAULT，条件永远不触发。
+         * 正确做法：检查 CAL 是否为 0（芯片复位后 CAL 必为 0）。
+         * 每 2 个周期（1s），冷却期内能更快恢复校准。 */
+        {
+            static int cal_check_cnt = 0;
+            if (++cal_check_cnt >= 2) {
+                cal_check_cnt = 0;
+                rt_uint16_t cal;
+                if (ina219_read_reg(&g_ina219_dev, INA219_REG_CAL, &cal)
+                    == RT_EOK && cal == 0) {
+                    rt_kprintf("INA219: CAL lost (0x%04X), recalibrating\n", cal);
+                    ina219_init(&g_ina219_dev, INA219_I2C_BUS_NAME, INA219_ADDR);
+                    /* 重新读取校准后的值 */
+                    voltage = ina219_get_bus_voltage(&g_ina219_dev);
+                    current = ina219_get_current(&g_ina219_dev);
+                    power   = ina219_get_power(&g_ina219_dev);
+                }
+            }
+        }
+
         /* ── I2C 恢复后重新校准：芯片可能掉过电，CAL 寄存器已丢失 ── */
         if (ina219_was_fault) {
             rt_kprintf("INA219: I2C recovered — reprogramming calibration\n");
@@ -960,7 +984,7 @@ static void ina219_monitor_thread_entry(void *parameter)
             rt_mutex_release(&g_sensor_mutex);
 
             /* 解警后保护期：水泵刚重启，电流需时间爬升到正常水平。
-               利用 tick 级精度，POST_CLEAR_GRACE_TICKS（0.2s）内跳过空转检测 */
+               保护期内跳过空转检测，给泵充分的电流爬升时间 */
             int in_post_clear_grace =
                 (rt_tick_get() - post_clear_tick < POST_CLEAR_GRACE_TICKS);
 
@@ -1015,40 +1039,47 @@ static void ina219_monitor_thread_entry(void *parameter)
                 }
                 else if (grace > 0)
                 {
-                    /* ── 状态 D：冷却期检测 ── */
+                    /* ── 状态 D：冷却期检测 ──
+                     * 冷却期内正常检测电流、更新 cur_alarm（供 LCD 显示），
+                     * 但不触发空转报警。冷却期结束才做最终判定。 */
                     int grace_ended;
                     rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
                     g_sensor.grace--;
                     grace_ended = (g_sensor.grace == 0);
-                    rt_mutex_release(&g_sensor_mutex);
 
-                    if ((cur_ma <= cur_thr)) {
-                        /* 冷却期内电流仍然低 → 空转未恢复，重新报警 */
-                        rt_kprintf("[ALARM] Dry-run persists after restart — re-alarming\n");
-                        alarm_start();  /* 蜂鸣器+LED+断继电器 */
-                        rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
-                        g_sensor.restart_delay = RESTART_DELAY_CYCLES;
-                        g_sensor.grace         = 0;
-                        rt_mutex_release(&g_sensor_mutex);
-                    } else if (grace_ended) {
-                        /* 冷却期结束且电流正常 → 空转恢复 */
-                        rt_kprintf("[ALARM] Current recovered after restart: %d mA\n", cur_ma);
-                        rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+                    /* 冷却期内更新 cur_alarm，LCD 可实时看到电流爬升 */
+                    if (cur_ma <= cur_thr) {
+                        g_sensor.cur_alarm = 1;
+                        g_sensor.alarm_reason |= ALARM_REASON_CUR;
+                    } else {
                         g_sensor.cur_alarm = 0;
                         g_sensor.alarm_reason &= ~ALARM_REASON_CUR;
-                        rt_mutex_release(&g_sensor_mutex);
+                    }
+                    rt_mutex_release(&g_sensor_mutex);
 
-                        /* 检查所有传感器，如果都正常则解除全局报警 */
-                        try_clear_alarm();
+                    if (grace_ended) {
+                        if (cur_ma <= cur_thr) {
+                            /* 冷却期结束电流仍低 → 真·空转，重新报警 */
+                            rt_kprintf("[ALARM] Dry-run persists after grace"
+                                       " (cur=%dmA thr=%dmA) — re-alarming\n",
+                                       cur_ma, (int)cur_thr);
+                            alarm_start();
+                            rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+                            g_sensor.restart_delay = RESTART_DELAY_CYCLES;
+                            g_sensor.grace         = 0;
+                            rt_mutex_release(&g_sensor_mutex);
+                        } else {
+                            /* 冷却期结束电流正常 → 空转恢复 */
+                            rt_kprintf("[ALARM] Current recovered after grace: %d mA\n",
+                                       cur_ma);
+                            /* cur_alarm 和 alarm_reason 已在上面更新过 */
+                            try_clear_alarm();
+                        }
                     }
                 }
                 else
                 {
                     /* ── 状态 C：restart_delay==0 && grace==0 → 重启测试 ── */
-                    /* 重启前检查：是否有振动或温度报警仍在触发。
-                     * 若有，跳过本次重启测试，等待其他报警解除。
-                     * 否则 INA219 的 alarm_stop() 会与其他传感器的 alarm_start()
-                     * 形成竞争，导致继电器反复通断。 */
                     int other_alarm;
                     rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
                     other_alarm = g_sensor.vib_alarm || g_sensor.temp_alarm;
