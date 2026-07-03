@@ -876,6 +876,9 @@ static void display_refresh(void)
             lv_obj_clear_flag(abnormal_label, LV_OBJ_FLAG_HIDDEN);
             lv_obj_clear_flag(abnormal_label_1, LV_OBJ_FLAG_HIDDEN);
             lv_obj_set_style_bg_color(g_tab_status, lv_color_hex(0x4A2000), LV_PART_MAIN);
+            lv_label_set_text(title_label, "传感器异常");
+            lv_obj_set_style_text_color(title_label, lv_color_hex(0xFFA500), 0);
+            lv_obj_clear_flag(title_label, LV_OBJ_FLAG_HIDDEN);
         } else {
             lv_obj_add_flag(abnormal_label, LV_OBJ_FLAG_HIDDEN);
             lv_obj_add_flag(abnormal_label_1, LV_OBJ_FLAG_HIDDEN);
