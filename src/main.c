@@ -773,7 +773,7 @@ static void spi_slave_task(void *pvParameters)
                 {
                     static uint8_t   last_pump_state   = 0xFF;
                     static TickType_t last_sync_tick    = 0;
-                    #define PUMP_SYNC_COOLDOWN_MS  1000
+                    #define PUMP_SYNC_COOLDOWN_MS  2000
 
                     if (last_pump_state == 0xFF) {
                         /* 首次收到有效帧：仅记录初始状态，不同步 pump_cmd */
