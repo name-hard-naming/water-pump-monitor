@@ -33,7 +33,7 @@
 #include <rtdbg.h>
 
 /* ==================== 报警阈值宏定义 ==================== */
-#define VIB_ALARM_THRESHOLD     120000000    /* 振动加速度平方和 (x²+y²+z²)，超过触发 */
+#define VIB_ALARM_THRESHOLD     12000000    /* 振动加速度平方和 (x²+y²+z²)，超过触发 */
 #define TEMP_ALARM_THRESHOLD    270        /* 温度 0.1°C (250=25.0°C)，超过触发 */
 #define CUR_ALARM_THRESHOLD     400       /* 电流 mA (1500=1.5A)，低于或等于触发 */
 
@@ -69,7 +69,7 @@
 #define VIB_SPI_LCD_INTERVAL     10       /* 振动线程每 10 次采样做一次 SPI+LCD（200ms） */
 #define ALARM_MIN_HOLD_TICKS     (RT_TICK_PER_SECOND * 1)       /* 报警强制持续 1s，防停泵后振动消失立即解警 */
 #define POST_CLEAR_GRACE_TICKS   (RT_TICK_PER_SECOND * 4 )  /* 解警后 4s 内不触发空转，等电流爬升并稳定 */
-#define REMOTE_CMD_COOLDOWN_TICKS (RT_TICK_PER_SECOND * 1)   /* 远程命令冷却期 1s，打破 ESP32 pump_state 反馈振荡 */
+#define REMOTE_CMD_COOLDOWN_TICKS (RT_TICK_PER_SECOND * 2)   /* 远程命令冷却期 2s，打破 ESP32 pump_state 反馈振荡 */
 
 /* ==================== 统一共享传感器数据（互斥锁保护） ==================== */
 static struct rt_mutex g_sensor_mutex;
@@ -276,7 +276,7 @@ void lcd_request_stop(void)
     if (should_start) {
         /* 仅亮灯 + 断继电器，不启动蜂鸣器（本地按钮停止不需蜂鸣）*/
         rt_pin_write(ALARM_LED_PIN, PIN_LOW);
-        rt_pin_write(ALARM_RELAY_PIN, PIN_LOW);
+        rt_pin_write(ALARM_RELAY_PIN, PIN_HIGH);  /* NC端: 高电平=断开=停止 */
     }
     rt_kprintf("[ALARM] LCD button: STOP pump (local)\n");
 }
@@ -481,14 +481,14 @@ static void spi_communicate(void)
                         alarm_stop();
                         rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
                         g_sensor.alarm_active     = 0;
-                        g_sensor.alarm_reason     = 0;
+                        g_sensor.alarm_reason     = 0; /* 清除报警原因：远程启动意味着用户确认解除 */
                         g_sensor.sensor_fault     = 0;
                         g_sensor.vib_alarm        = 0;
                         g_sensor.temp_alarm       = 0;
                         g_sensor.cur_alarm        = 0;
                         g_sensor.restart_delay    = 0;
                         g_sensor.grace            = 0;
-                        g_sensor.post_clear_tick  = rt_tick_get();  /* 解警后 2s 保护 */
+                        g_sensor.post_clear_tick  = rt_tick_get();  /* 解警后 4s 保护 */
                     }
                     rt_mutex_release(&g_sensor_mutex);
                 } else if (recv_cmd == 0x00) {
@@ -496,13 +496,13 @@ static void spi_communicate(void)
                     rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
                     if (!g_sensor.alarm_active) {
                         g_sensor.user_stop_request = 1;
-                        g_sensor.alarm_reason       = 0;  /* 远程停止无传感器原因 */
+                        g_sensor.alarm_reason       = ALARM_REASON_REMOTE;  /* 远程停止 */
                         g_sensor.alarm_active       = 1;
                         g_sensor.alarm_trigger_tick = rt_tick_get();
                         rt_mutex_release(&g_sensor_mutex);
                         rt_kprintf("[ALARM] >>> remote stop <<<\n");
                         rt_pin_write(ALARM_LED_PIN, PIN_LOW);
-                        rt_pin_write(ALARM_RELAY_PIN, PIN_LOW);
+                        rt_pin_write(ALARM_RELAY_PIN, PIN_HIGH);  /* NC端: 高电平=断开=停止 */
                     } else {
                         /* 泵已在报警中（传感器触发），不覆盖 user_stop_request，
                            保留传感器恢复后自动解警的能力 */
@@ -764,6 +764,22 @@ static void vib_monitor_thread_entry(void *parameter)
                     spi_tick = 0;
                     spi_communicate();
                     lcd_display_update();
+
+                    /* 电平触发重试：vib_recovered 是边沿触发（仅一次），
+                     * 若 ALARM_MIN_HOLD_TICKS 未到导致 try_clear_alarm 失败，
+                     * 此路径每 200ms 重试一次，防止报警永久卡死。
+                     * 条件：振动不超标 + 报警活跃 + vib_alarm 已被清除
+                     * （PCB/end 分支原有此逻辑，final-picture 误删）*/
+                    if (!over_threshold) {
+                        int active, vib_ok;
+                        rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+                        active = g_sensor.alarm_active;
+                        vib_ok = !g_sensor.vib_alarm;
+                        rt_mutex_release(&g_sensor_mutex);
+                        if (active && vib_ok) {
+                            try_clear_alarm();
+                        }
+                    }
                 }
             }
 
@@ -841,6 +857,7 @@ static void vib_monitor_thread_entry(void *parameter)
 static void ina219_monitor_thread_entry(void *parameter)
 {
     int ina219_was_fault = 0;   /* 记录上一周期是否 I2C 故障，用于掉电后重新校准 */
+    static int phys_imp_count  = 0;    /* 物理不可能性连续计数（电路闭合但电流≈0） */
     while (1)
     {
         feed_dog();
@@ -876,27 +893,58 @@ static void ina219_monitor_thread_entry(void *parameter)
             continue;
         }
 
-        /* ── 定期验证 INA219 CAL 寄存器 ──
+        /* ── 定期验证 INA219 CAL 寄存器（每次循环 500ms） ──
          * 继电器切换的电压瞬态可能导致 INA219 芯片复位、CAL 寄存器归零，
          * 但 I2C 接口仍响应，不会触发上述 i2c_all_fail 检测。
          * 之前检查 CONFIG 是错的：我们写的值 0x399F 恰好等于芯片上电默认值，
          * 芯片复位后 cfg==0x399F==DEFAULT，条件永远不触发。
          * 正确做法：检查 CAL 是否为 0（芯片复位后 CAL 必为 0）。
-         * 每 2 个周期（1s），冷却期内能更快恢复校准。 */
+         * 改为每周期检查（500ms），比之前的每 1s 响应更快。 */
         {
-            static int cal_check_cnt = 0;
-            if (++cal_check_cnt >= 2) {
-                cal_check_cnt = 0;
-                rt_uint16_t cal;
-                if (ina219_read_reg(&g_ina219_dev, INA219_REG_CAL, &cal)
-                    == RT_EOK && cal == 0) {
-                    rt_kprintf("INA219: CAL lost (0x%04X), recalibrating\n", cal);
+            rt_uint16_t cal;
+            if (ina219_read_reg(&g_ina219_dev, INA219_REG_CAL, &cal)
+                == RT_EOK && cal == 0) {
+                rt_kprintf("INA219: CAL lost (0x%04X), recalibrating\n", cal);
+                ina219_init(&g_ina219_dev, INA219_I2C_BUS_NAME, INA219_ADDR);
+                /* 重新读取校准后的值 */
+                voltage = ina219_get_bus_voltage(&g_ina219_dev);
+                current = ina219_get_current(&g_ina219_dev);
+                power   = ina219_get_power(&g_ina219_dev);
+            }
+        }
+
+        /* ── 物理不可能性检测 ──
+         * INA219 分流电阻 (0.1Ω) 串联在水泵电源回路中。若继电器吸合
+         * （电路闭合），电流绝不可能接近 0mA。若读到 ≈0mA，说明 INA219
+         * 被继电器瞬态冲击进入了 CAL=0 检查无法覆盖的异常状态
+         * （ADC 闩锁、分流电压寄存器卡死、CONFIG 扰乱等），
+         * 需强制重新初始化。
+         *
+         * 电路闭合条件：正常运行(alarm_active==0) 或 空转重试冷却期
+         * (cur_alarm && grace>0，此时继电器吸合进行通电测试)。
+         *
+         * 连续 2 次确认（1s 消抖），排除偶发 I2C 毛刺。 */
+        {
+            int cur_ma_check = (int)((current < 0 ? -current : current) * 1000 + 0.5f);
+            int circuit_closed = 0;
+
+            rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+            circuit_closed = !g_sensor.alarm_active
+                             || (g_sensor.cur_alarm && g_sensor.grace > 0);
+            rt_mutex_release(&g_sensor_mutex);
+
+            if (circuit_closed && cur_ma_check <= 10) {
+                if (++phys_imp_count >= 2) {
+                    phys_imp_count = 0;
+                    rt_kprintf("[INA219] PHYSICAL IMPOSSIBILITY: %dmA while "
+                               "pump circuit closed. Force reinit.\n", cur_ma_check);
                     ina219_init(&g_ina219_dev, INA219_I2C_BUS_NAME, INA219_ADDR);
-                    /* 重新读取校准后的值 */
                     voltage = ina219_get_bus_voltage(&g_ina219_dev);
                     current = ina219_get_current(&g_ina219_dev);
                     power   = ina219_get_power(&g_ina219_dev);
                 }
+            } else {
+                phys_imp_count = 0;
             }
         }
 
@@ -993,7 +1041,8 @@ static void ina219_monitor_thread_entry(void *parameter)
                 /* ═══ 状态 A：正常运行 — 边沿检测空转 ═══ */
                 /* 仅当无振/温报警、无冷却、无用户停止、不在解警后保护期时才允许检测空转 */
                 int can_trigger = !vib && !temp && (grace == 0) && !user_stop
-                                  && !in_post_clear_grace;
+                                  && !in_post_clear_grace
+                                  && cur_ma > 10;  /* 排除 INA219 假读数（电路闭合时电流不可能≤10mA） */
 
                 if (!cur_alarm && (cur_ma <= cur_thr) && can_trigger) {
                     /* 原子操作：在同一个锁内设置 alarm_reason、alarm_active、

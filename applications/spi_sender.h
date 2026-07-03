@@ -14,10 +14,11 @@
 #include <rtthread.h>
 
 /* ==================== 报警原因位标志 ==================== */
-#define ALARM_REASON_VIB   0x01   /* 振动超标 */
-#define ALARM_REASON_TEMP  0x02   /* 温度过高 */
-#define ALARM_REASON_CUR   0x04   /* 电流过低(空转) */
-#define ALARM_REASON_LOCAL 0x08   /* 本地 LCD 按钮停止 */
+#define ALARM_REASON_VIB    0x01   /* 振动超标 */
+#define ALARM_REASON_TEMP   0x02   /* 温度过高 */
+#define ALARM_REASON_CUR    0x04   /* 电流过低(空转) */
+#define ALARM_REASON_LOCAL  0x08   /* 本地 LCD 按钮停止 */
+#define ALARM_REASON_REMOTE 0x10   /* 远程控制停止 */
 
 /* ==================== 传感器故障位标志 ==================== */
 #define SENSOR_FAULT_MPU6050  0x01  /* MPU6050 加速度传感器故障 */

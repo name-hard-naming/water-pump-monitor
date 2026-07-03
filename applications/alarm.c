@@ -82,7 +82,7 @@ static struct rt_device_pwm *buzzer_pwm_dev = RT_NULL;
 
     /* 初始化继电器引脚（推挽输出，默认低电平，继电器吸合，设备通电） */
     rt_pin_mode(ALARM_RELAY_PIN, PIN_MODE_OUTPUT);
-    rt_pin_write(ALARM_RELAY_PIN, PIN_HIGH);  // 初始正常通电
+    rt_pin_write(ALARM_RELAY_PIN, PIN_LOW);  // 初始正常通电
 }
 
 
@@ -96,7 +96,7 @@ static struct rt_device_pwm *buzzer_pwm_dev = RT_NULL;
 
     /* 初始化继电器引脚（推挽输出，默认低电平，继电器吸合，设备通电） */
 
-    rt_pin_write(ALARM_RELAY_PIN, PIN_LOW);  // 初始正常通电
+    rt_pin_write(ALARM_RELAY_PIN, PIN_HIGH);  // 初始正常通电
 }
 
  void alarm_stop(void)
@@ -109,7 +109,7 @@ static struct rt_device_pwm *buzzer_pwm_dev = RT_NULL;
 
     /* 初始化继电器引脚（推挽输出，默认低电平，继电器吸合，设备通电） */
 
-    rt_pin_write(ALARM_RELAY_PIN, PIN_HIGH);  // 初始正常通电
+    rt_pin_write(ALARM_RELAY_PIN, PIN_LOW);  // 初始正常通电
 }
 
 

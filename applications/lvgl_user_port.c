@@ -826,17 +826,31 @@ static void display_refresh(void)
 
         char reason_buf[128];
         int offset = 0;
+        int has_reason = 0;  /* 跟踪是否至少有一个报警原因被添加 */
         offset += rt_snprintf(reason_buf + offset, sizeof(reason_buf) - offset, "原因");
 
-        if (d.alarm_reason & ALARM_REASON_VIB)
+        if (d.alarm_reason & ALARM_REASON_VIB) {
             offset += rt_snprintf(reason_buf + offset, sizeof(reason_buf) - offset, "\n水泵异常振动");
-        if (d.alarm_reason & ALARM_REASON_CUR)
+            has_reason = 1;
+        }
+        if (d.alarm_reason & ALARM_REASON_CUR) {
             offset += rt_snprintf(reason_buf + offset, sizeof(reason_buf) - offset, "\n水泵空转");
-        if (d.alarm_reason & ALARM_REASON_TEMP)
+            has_reason = 1;
+        }
+        if (d.alarm_reason & ALARM_REASON_TEMP) {
             offset += rt_snprintf(reason_buf + offset, sizeof(reason_buf) - offset, "\n水泵温度过高");
-        if (d.alarm_reason & ALARM_REASON_LOCAL)
+            has_reason = 1;
+        }
+        if (d.alarm_reason & ALARM_REASON_LOCAL) {
             offset += rt_snprintf(reason_buf + offset, sizeof(reason_buf) - offset, "\n本地按钮停止");
-        else if (d.alarm_reason == 0)
+            has_reason = 1;
+        }
+        if (d.alarm_reason & ALARM_REASON_REMOTE) {
+            offset += rt_snprintf(reason_buf + offset, sizeof(reason_buf) - offset, "\n远程控制停止");
+            has_reason = 1;
+        }
+        /* 兜底：报警活跃但 alarm_reason 为 0 且无任何报警位 */
+        if (!has_reason && d.alarm_reason == 0)
             offset += rt_snprintf(reason_buf + offset, sizeof(reason_buf) - offset, "\n远程控制停止");
 
         lv_label_set_text(reason_label, reason_buf);
