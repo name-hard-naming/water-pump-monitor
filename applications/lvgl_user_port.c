@@ -216,8 +216,11 @@ static lv_chart_series_t *g_ser_fft;
 static lv_coord_t fft_bar_data[6];
 
 /* 图表当前值标签 */
-static lv_obj_t *g_lbl_vib_val;      /* 振动图上方 */
-static lv_obj_t *g_lbl_tc_val;       /* 温/电图上方 */
+static lv_obj_t *vib_x_pfx, *vib_x_val;  /* 振动图 X/Y/Z 拆分标签 */
+static lv_obj_t *vib_y_pfx, *vib_y_val;
+static lv_obj_t *vib_z_pfx, *vib_z_val;
+static lv_obj_t *tc_temp_pfx, *tc_temp_val; /* 温/电图 拆分标签 */
+static lv_obj_t *tc_cur_pfx, *tc_cur_val;
 
 /* 报警上升沿 + 阈值缓存 */
 static int prev_alarm_active = 0;
@@ -254,14 +257,14 @@ static void data_labels_set_hidden(int hide)
 static void create_bottom_bar(void)
 {
     g_bottom_bar = lv_obj_create(lv_scr_act());
-    lv_obj_set_size(g_bottom_bar, 240, 30);
+    lv_obj_set_size(g_bottom_bar, 240, 54);
     lv_obj_align(g_bottom_bar, LV_ALIGN_BOTTOM_LEFT, 0, 0);
     lv_obj_set_style_bg_color(g_bottom_bar, lv_color_hex(0x2A2A2A), LV_PART_MAIN);
     lv_obj_set_style_border_width(g_bottom_bar, 0, LV_PART_MAIN);
     lv_obj_set_style_pad_all(g_bottom_bar, 0, LV_PART_MAIN);
     lv_obj_clear_flag(g_bottom_bar, LV_OBJ_FLAG_SCROLLABLE);
 
-    /* 运行时间：左侧 */
+    /* 运行时间：左侧，垂直居中 */
     time0 = lv_label_create(g_bottom_bar);
     lv_label_set_text(time0, "已运行");
     lv_obj_set_style_text_font(time0, &my_font_chinese_16, 0);
@@ -274,26 +277,38 @@ static void create_bottom_bar(void)
     lv_obj_set_style_text_color(time1, lv_color_hex(0xFFFFFF), 0);
     lv_obj_align_to(time1, time0, LV_ALIGN_OUT_RIGHT_MID, 2, 0);
 
-    /* 修改FFT按钮 */
+    /* WiFi 按钮：上排右侧，阈值按钮正上方 */
+    lv_obj_t *btn_wifi = lv_btn_create(g_bottom_bar);
+    lv_obj_set_size(btn_wifi, 44, 24);
+    lv_obj_align(btn_wifi, LV_ALIGN_RIGHT_MID, -2, -13);
+    lv_obj_set_style_bg_color(btn_wifi, lv_color_hex(0x0044AA), LV_STATE_DEFAULT);
+    lv_obj_add_event_cb(btn_wifi, btn_wifi_handler, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *lbl_wifi = lv_label_create(btn_wifi);
+    lv_label_set_text(lbl_wifi, "WiFi");
+    lv_obj_set_style_text_font(lbl_wifi, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(lbl_wifi, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_center(lbl_wifi);
+
+    /* FFT 按钮：下排右中 */
     lv_obj_t *btn_fft = lv_btn_create(g_bottom_bar);
-    lv_obj_set_size(btn_fft, 56, 24);
-    lv_obj_align(btn_fft, LV_ALIGN_RIGHT_MID, -78, 0);
+    lv_obj_set_size(btn_fft, 36, 24);
+    lv_obj_align(btn_fft, LV_ALIGN_RIGHT_MID, -42, 13);
     lv_obj_set_style_bg_color(btn_fft, lv_color_hex(0x006688), LV_STATE_DEFAULT);
     lv_obj_add_event_cb(btn_fft, btn_fft_handler, LV_EVENT_CLICKED, NULL);
     lv_obj_t *lbl_fft = lv_label_create(btn_fft);
-    lv_label_set_text(lbl_fft, "修改FFT");
-    lv_obj_set_style_text_font(lbl_fft, &my_font_chinese_16, 0);
+    lv_label_set_text(lbl_fft, "FFT");
+    lv_obj_set_style_text_font(lbl_fft, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(lbl_fft, lv_color_hex(0xFFFFFF), 0);
     lv_obj_center(lbl_fft);
 
-    /* 修改阈值按钮：右侧 */
+    /* 阈值按钮：下排最右侧 */
     lv_obj_t *btn_thr = lv_btn_create(g_bottom_bar);
-    lv_obj_set_size(btn_thr, 68, 24);
-    lv_obj_align(btn_thr, LV_ALIGN_RIGHT_MID, -4, 0);
+    lv_obj_set_size(btn_thr, 40, 24);
+    lv_obj_align(btn_thr, LV_ALIGN_RIGHT_MID, -2, 13);
     lv_obj_set_style_bg_color(btn_thr, lv_color_hex(0xCC6600), LV_STATE_DEFAULT);
     lv_obj_add_event_cb(btn_thr, btn_threshold_handler, LV_EVENT_CLICKED, NULL);
     lv_obj_t *lbl_thr = lv_label_create(btn_thr);
-    lv_label_set_text(lbl_thr, "修改阈值");
+    lv_label_set_text(lbl_thr, "阈值");
     lv_obj_set_style_text_font(lbl_thr, &my_font_chinese_16, 0);
     lv_obj_set_style_text_color(lbl_thr, lv_color_hex(0xFFFFFF), 0);
     lv_obj_center(lbl_thr);
@@ -409,13 +424,13 @@ static void create_tab_status(void)
     lv_label_set_text(abnormal_label, "故障传感器");
     lv_obj_set_style_text_font(abnormal_label, &my_font_chinese_16, 0);
     lv_obj_set_style_text_color(abnormal_label, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_align(abnormal_label, LV_ALIGN_BOTTOM_MID, 0, -30);
+    lv_obj_align(abnormal_label, LV_ALIGN_BOTTOM_LEFT, 4, -30);
     lv_obj_add_flag(abnormal_label, LV_OBJ_FLAG_HIDDEN);
 
     abnormal_label_1 = lv_label_create(p);
     lv_obj_set_style_text_font(abnormal_label_1, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(abnormal_label_1, lv_color_hex(0xFFA500), 0);
-    lv_obj_align(abnormal_label_1, LV_ALIGN_BOTTOM_MID, 0, -14);
+    lv_obj_align(abnormal_label_1, LV_ALIGN_BOTTOM_LEFT, 4, -14);
     lv_obj_add_flag(abnormal_label_1, LV_OBJ_FLAG_HIDDEN);
 
     /* ---- 右侧故障统计 ---- */
@@ -457,42 +472,7 @@ static void create_tab_status(void)
     lv_obj_align(maint_label, LV_ALIGN_BOTTOM_MID, 0, -2);
     lv_obj_add_flag(maint_label, LV_OBJ_FLAG_HIDDEN);
 
-    /* ---- 启停按钮 ---- */
-    {
-        lv_obj_t *btn_start = lv_btn_create(p);
-        lv_obj_set_size(btn_start, 48, 26);
-        lv_obj_align(btn_start, LV_ALIGN_TOP_LEFT, 4, 14);
-        lv_obj_set_style_bg_color(btn_start, lv_color_hex(0x006000), LV_STATE_DEFAULT);
-        lv_obj_add_event_cb(btn_start, btn_start_handler, LV_EVENT_CLICKED, NULL);
-        lv_obj_t *lbl_start = lv_label_create(btn_start);
-        lv_label_set_text(lbl_start, "开启");
-        lv_obj_set_style_text_font(lbl_start, &my_font_chinese_16, 0);
-        lv_obj_center(lbl_start);
-
-        lv_obj_t *btn_stop = lv_btn_create(p);
-        lv_obj_set_size(btn_stop, 48, 26);
-        lv_obj_align(btn_stop, LV_ALIGN_TOP_RIGHT, -4, 14);
-        lv_obj_set_style_bg_color(btn_stop, lv_color_hex(0x800000), LV_STATE_DEFAULT);
-        lv_obj_add_event_cb(btn_stop, btn_stop_handler, LV_EVENT_CLICKED, NULL);
-        lv_obj_t *lbl_stop = lv_label_create(btn_stop);
-        lv_label_set_text(lbl_stop, "关闭");
-        lv_obj_set_style_text_font(lbl_stop, &my_font_chinese_16, 0);
-        lv_obj_center(lbl_stop);
-    }
-
-    /* ---- WiFi 按钮（右下角） ---- */
-    {
-        lv_obj_t *btn_wifi = lv_btn_create(p);
-        lv_obj_set_size(btn_wifi, 44, 24);
-        lv_obj_align(btn_wifi, LV_ALIGN_BOTTOM_RIGHT, -4, -2);
-        lv_obj_set_style_bg_color(btn_wifi, lv_color_hex(0x0044AA), LV_STATE_DEFAULT);
-        lv_obj_add_event_cb(btn_wifi, btn_wifi_handler, LV_EVENT_CLICKED, NULL);
-        lv_obj_t *lbl_wifi = lv_label_create(btn_wifi);
-        lv_label_set_text(lbl_wifi, "WiFi");
-        lv_obj_set_style_text_font(lbl_wifi, &lv_font_montserrat_14, 0);
-        lv_obj_set_style_text_color(lbl_wifi, lv_color_hex(0xFFFFFF), 0);
-        lv_obj_center(lbl_wifi);
-    }
+    /* 启停按钮和 WiFi 按钮已移至屏幕级和底部栏 */
 }
 
 /****************************
@@ -502,12 +482,42 @@ static void create_tab_vib(void)
 {
     lv_obj_t *p = lv_tabview_add_tab(g_tabview, "振动");
 
-    /* 当前值标签 */
-    g_lbl_vib_val = lv_label_create(p);
-    lv_label_set_text(g_lbl_vib_val, "X:---- Y:---- Z:----");
-    lv_obj_set_style_text_font(g_lbl_vib_val, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_color(g_lbl_vib_val, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_align(g_lbl_vib_val, LV_ALIGN_TOP_MID, 0, 4);
+    /* 三轴数值标签（ASCII 前缀 + 英文数值，避免混合字体方框） */
+    vib_x_pfx = lv_label_create(p);
+    lv_label_set_text(vib_x_pfx, "X:");
+    lv_obj_set_style_text_font(vib_x_pfx, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(vib_x_pfx, lv_color_hex(0xFF4444), 0);
+    lv_obj_align(vib_x_pfx, LV_ALIGN_TOP_LEFT, 4, 4);
+
+    vib_x_val = lv_label_create(p);
+    lv_label_set_text(vib_x_val, "----");
+    lv_obj_set_style_text_font(vib_x_val, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(vib_x_val, lv_color_hex(0xFF4444), 0);
+    lv_obj_align_to(vib_x_val, vib_x_pfx, LV_ALIGN_OUT_RIGHT_MID, 2, 0);
+
+    vib_y_pfx = lv_label_create(p);
+    lv_label_set_text(vib_y_pfx, "Y:");
+    lv_obj_set_style_text_font(vib_y_pfx, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(vib_y_pfx, lv_color_hex(0x44DD44), 0);
+    lv_obj_align(vib_y_pfx, LV_ALIGN_TOP_LEFT, 100, 4);
+
+    vib_y_val = lv_label_create(p);
+    lv_label_set_text(vib_y_val, "----");
+    lv_obj_set_style_text_font(vib_y_val, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(vib_y_val, lv_color_hex(0x44DD44), 0);
+    lv_obj_align_to(vib_y_val, vib_y_pfx, LV_ALIGN_OUT_RIGHT_MID, 2, 0);
+
+    vib_z_pfx = lv_label_create(p);
+    lv_label_set_text(vib_z_pfx, "Z:");
+    lv_obj_set_style_text_font(vib_z_pfx, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(vib_z_pfx, lv_color_hex(0x4488FF), 0);
+    lv_obj_align(vib_z_pfx, LV_ALIGN_TOP_LEFT, 172, 4);
+
+    vib_z_val = lv_label_create(p);
+    lv_label_set_text(vib_z_val, "----");
+    lv_obj_set_style_text_font(vib_z_val, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(vib_z_val, lv_color_hex(0x4488FF), 0);
+    lv_obj_align_to(vib_z_val, vib_z_pfx, LV_ALIGN_OUT_RIGHT_MID, 2, 0);
 
     /* 三轴折线图（范围 ±4000 mg，覆盖 ±8g 量程） */
     g_chart_vib = lv_chart_create(p);
@@ -543,14 +553,32 @@ static void create_tab_vib(void)
  ****************************/
 static void create_tab_temp_cur(void)
 {
-    lv_obj_t *p = lv_tabview_add_tab(g_tabview, "温/电");
+    lv_obj_t *p = lv_tabview_add_tab(g_tabview, "温电");
 
-    /* 当前值标签 */
-    g_lbl_tc_val = lv_label_create(p);
-    lv_label_set_text(g_lbl_tc_val, "温度: --.-C  电流: ----mA");
-    lv_obj_set_style_text_font(g_lbl_tc_val, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_color(g_lbl_tc_val, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_align(g_lbl_tc_val, LV_ALIGN_TOP_MID, 0, 4);
+    /* 温/电数值标签（中文前缀 + 英文数值，避免混合字体方框） */
+    tc_temp_pfx = lv_label_create(p);
+    lv_label_set_text(tc_temp_pfx, "温度");
+    lv_obj_set_style_text_font(tc_temp_pfx, &my_font_chinese_16, 0);
+    lv_obj_set_style_text_color(tc_temp_pfx, lv_color_hex(0xFF8800), 0);
+    lv_obj_align(tc_temp_pfx, LV_ALIGN_TOP_LEFT, 4, 4);
+
+    tc_temp_val = lv_label_create(p);
+    lv_label_set_text(tc_temp_val, "--.-C");
+    lv_obj_set_style_text_font(tc_temp_val, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(tc_temp_val, lv_color_hex(0xFF8800), 0);
+    lv_obj_align_to(tc_temp_val, tc_temp_pfx, LV_ALIGN_OUT_RIGHT_MID, 2, 0);
+
+    tc_cur_pfx = lv_label_create(p);
+    lv_label_set_text(tc_cur_pfx, "电流");
+    lv_obj_set_style_text_font(tc_cur_pfx, &my_font_chinese_16, 0);
+    lv_obj_set_style_text_color(tc_cur_pfx, lv_color_hex(0x00AAFF), 0);
+    lv_obj_align(tc_cur_pfx, LV_ALIGN_TOP_LEFT, 130, 4);
+
+    tc_cur_val = lv_label_create(p);
+    lv_label_set_text(tc_cur_val, "----mA");
+    lv_obj_set_style_text_font(tc_cur_val, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(tc_cur_val, lv_color_hex(0x00AAFF), 0);
+    lv_obj_align_to(tc_cur_val, tc_cur_pfx, LV_ALIGN_OUT_RIGHT_MID, 2, 0);
 
     /* 双Y轴图 */
     g_chart_tc = lv_chart_create(p);
@@ -670,36 +698,51 @@ static void display_refresh(void)
     lv_chart_set_next_value(g_chart_tc, g_ser_cur,
         (lv_coord_t)d.cur_ma);
 
-    /* 振动图标签 */
+    /* 振动图标签 — 三轴拆分 */
     {
-        char buf[48];
+        char buf[16];
         if (d.sensor_fault & SENSOR_FAULT_MPU6050) {
-            rt_snprintf(buf, sizeof(buf), "X:故障 Y:故障 Z:故障");
+            lv_label_set_text(vib_x_val, "----");
+            lv_label_set_text(vib_y_val, "----");
+            lv_label_set_text(vib_z_val, "----");
+            lv_obj_set_style_text_color(vib_x_val, lv_color_hex(0xFFA500), 0);
+            lv_obj_set_style_text_color(vib_y_val, lv_color_hex(0xFFA500), 0);
+            lv_obj_set_style_text_color(vib_z_val, lv_color_hex(0xFFA500), 0);
         } else {
-            rt_snprintf(buf, sizeof(buf), "X:%-5d Y:%-5d Z:%-5d",
-                        (int)d.acc_x, (int)d.acc_y, (int)d.acc_z);
+            rt_snprintf(buf, sizeof(buf), "%-5d", (int)d.acc_x);
+            lv_label_set_text(vib_x_val, buf);
+            rt_snprintf(buf, sizeof(buf), "%-5d", (int)d.acc_y);
+            lv_label_set_text(vib_y_val, buf);
+            rt_snprintf(buf, sizeof(buf), "%-5d", (int)d.acc_z);
+            lv_label_set_text(vib_z_val, buf);
+            lv_obj_set_style_text_color(vib_x_val, lv_color_hex(0xFF4444), 0);
+            lv_obj_set_style_text_color(vib_y_val, lv_color_hex(0x44DD44), 0);
+            lv_obj_set_style_text_color(vib_z_val, lv_color_hex(0x4488FF), 0);
         }
-        lv_label_set_text(g_lbl_vib_val, buf);
     }
 
-    /* 温/电图标签 */
+    /* 温/电图标签 — 温度/电流拆分 */
     {
-        char buf[48];
+        char buf[16];
         if (d.sensor_fault & SENSOR_FAULT_DS18B20) {
-            rt_snprintf(buf, sizeof(buf), "温度: 故障  ");
+            lv_label_set_text(tc_temp_val, "----C");
+            lv_obj_set_style_text_color(tc_temp_val, lv_color_hex(0xFFA500), 0);
         } else {
             int sign = (d.temp_raw < 0) ? -1 : 1;
             int32_t abs_t = d.temp_raw * sign;
-            rt_snprintf(buf, sizeof(buf), "温度: %s%d.%dC  ",
+            rt_snprintf(buf, sizeof(buf), "%s%d.%dC",
                         sign < 0 ? "-" : "", (int)(abs_t / 10), (int)(abs_t % 10));
+            lv_label_set_text(tc_temp_val, buf);
+            lv_obj_set_style_text_color(tc_temp_val, lv_color_hex(0xFF8800), 0);
         }
         if (d.sensor_fault & SENSOR_FAULT_INA219) {
-            rt_snprintf(buf + rt_strlen(buf), sizeof(buf) - rt_strlen(buf), "电流: 故障");
+            lv_label_set_text(tc_cur_val, "----mA");
+            lv_obj_set_style_text_color(tc_cur_val, lv_color_hex(0xFFA500), 0);
         } else {
-            rt_snprintf(buf + rt_strlen(buf), sizeof(buf) - rt_strlen(buf),
-                        "电流: %dmA", d.cur_ma);
+            rt_snprintf(buf, sizeof(buf), "%dmA", d.cur_ma);
+            lv_label_set_text(tc_cur_val, buf);
+            lv_obj_set_style_text_color(tc_cur_val, lv_color_hex(0x00AAFF), 0);
         }
-        lv_label_set_text(g_lbl_tc_val, buf);
     }
 
     /* FFT 柱状图数据 */
@@ -1022,9 +1065,9 @@ void lv_user_gui_init(void)
     /* 屏幕背景 */
     lv_obj_set_style_bg_color(lv_scr_act(), lv_color_hex(0x1A1A1A), LV_PART_MAIN);
 
-    /* ---- Tabview（4 标签页，顶部标签 28px 高，占据 290px 高） ---- */
+    /* ---- Tabview（4 标签页，顶部标签 28px 高，底部栏 54px，内容区 238px） ---- */
     g_tabview = lv_tabview_create(lv_scr_act(), LV_DIR_TOP, 28);
-    lv_obj_set_size(g_tabview, 240, 290);
+    lv_obj_set_size(g_tabview, 240, 266);
     lv_obj_align(g_tabview, LV_ALIGN_TOP_LEFT, 0, 0);
 
     /* Tabview 整体背景 */
@@ -1052,6 +1095,47 @@ void lv_user_gui_init(void)
 
     /* Tab 3: FFT */
     create_tab_fft();
+
+    /* FFT 标签按钮使用英文字体（其余标签用中文字体） */
+    {
+        lv_obj_t *btns = lv_tabview_get_tab_btns(g_tabview);
+        uint32_t cnt = lv_obj_get_child_cnt(btns);
+        for (uint32_t i = 0; i < cnt; i++) {
+            lv_obj_t *btn = lv_obj_get_child(btns, i);
+            if (btn) {
+                lv_obj_t *label = lv_obj_get_child(btn, 0);
+                if (label) {
+                    const char *text = lv_label_get_text(label);
+                    if (text && rt_strcmp(text, "FFT") == 0) {
+                        lv_obj_set_style_text_font(label, &lv_font_montserrat_14, 0);
+                    }
+                }
+            }
+        }
+    }
+
+    /* ---- 启停按钮（屏幕级，紧贴 tab 按钮栏下方靠边） ---- */
+    {
+        lv_obj_t *btn_start = lv_btn_create(lv_scr_act());
+        lv_obj_set_size(btn_start, 48, 26);
+        lv_obj_align(btn_start, LV_ALIGN_TOP_LEFT, 4, 28);
+        lv_obj_set_style_bg_color(btn_start, lv_color_hex(0x006000), LV_STATE_DEFAULT);
+        lv_obj_add_event_cb(btn_start, btn_start_handler, LV_EVENT_CLICKED, NULL);
+        lv_obj_t *lbl_start = lv_label_create(btn_start);
+        lv_label_set_text(lbl_start, "开启");
+        lv_obj_set_style_text_font(lbl_start, &my_font_chinese_16, 0);
+        lv_obj_center(lbl_start);
+
+        lv_obj_t *btn_stop = lv_btn_create(lv_scr_act());
+        lv_obj_set_size(btn_stop, 48, 26);
+        lv_obj_align(btn_stop, LV_ALIGN_TOP_RIGHT, -4, 28);
+        lv_obj_set_style_bg_color(btn_stop, lv_color_hex(0x800000), LV_STATE_DEFAULT);
+        lv_obj_add_event_cb(btn_stop, btn_stop_handler, LV_EVENT_CLICKED, NULL);
+        lv_obj_t *lbl_stop = lv_label_create(btn_stop);
+        lv_label_set_text(lbl_stop, "关闭");
+        lv_obj_set_style_text_font(lbl_stop, &my_font_chinese_16, 0);
+        lv_obj_center(lbl_stop);
+    }
 
     /* ---- 底部常驻栏 ---- */
     create_bottom_bar();

@@ -20,7 +20,7 @@
     #include "lvgl/lvgl.h"
 #endif
 
-
+LV_FONT_DECLARE(lv_font_simsun_16_cjk);
 
 #ifndef MY_FONT_CHINESE_16
 #define MY_FONT_CHINESE_16 1
@@ -2140,7 +2140,7 @@ lv_font_t my_font_chinese_16 = {
 #endif
     .dsc = &font_dsc,          /*The custom font data. Will be accessed by `get_glyph_bitmap/dsc` */
 #if LV_VERSION_CHECK(8, 2, 0) || LVGL_VERSION_MAJOR >= 9
-    .fallback = NULL,
+    .fallback = &lv_font_simsun_16_cjk,
 #endif
     .user_data = NULL,
 };
