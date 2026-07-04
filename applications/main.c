@@ -385,6 +385,13 @@ static void spi_communicate(void)
     uint16_t fft_rpm_min  = g_sensor.fft_rpm_1x_min_hz;
     uint16_t fft_rpm_max  = g_sensor.fft_rpm_1x_max_hz;
     uint8_t  fft_cfg_mod  = g_sensor.fft_config_modified;
+    uint8_t  suggestion   = g_sensor.suggestion_fault;
+    uint16_t fft_last_rpm = (uint16_t)(g_sensor.fft_last_rpm + 0.5f);
+
+
+    /* FFT 实时频谱（用于交替发送到网页端） */
+    uint16_t fft_spec_buf[FFT_DISPLAY_BINS];
+    memcpy(fft_spec_buf, g_sensor.fft_spectrum, sizeof(fft_spec_buf));
 
     /* INA219 数据也来自 g_sensor */
     {
@@ -403,19 +410,35 @@ static void spi_communicate(void)
        + (int32_t)accel.z * accel.z;
 
     /* ── 全双工 SPI 传输（互斥锁保护，防止多线程并发） ── */
+    /* 交替：偶次发送传感器帧，奇次发送 FFT 频谱分片（4 分片 → 120 bin 全频谱） */
+    static uint8_t fft_chunk_seq = 0;
+    static uint8_t tx_toggle     = 0;
+    tx_toggle ^= 1;
+
     rt_mutex_take(&g_spi_mutex, RT_WAITING_FOREVER);
-    spi_sender_send_full(accel.x, accel.y, accel.z, sq,
-                         temp_val, cur_ma_val, volt_mv_val, pow_mw_val,
-                         alarm_reason, sensor_fault, pump_state, fault_type,
-                         rt_tick_get() / RT_TICK_PER_SECOND,
-                         fc_imbalance, fc_misalign, fc_cavitation,
-                         0 /* fc_dryrun [废弃] */, fc_bearing,
-                         ac_vib, ac_temp,
-                         vib_thr, cur_thr, temp_thr, thr_modified,
-                         fft_rpm_min, fft_rpm_max, fft_cfg_mod,
-                         &recv_cmd, &recv_sub_cmd,
-                         &recv_vib_thr, &recv_cur_thr, &recv_temp_thr,
-                         &recv_rpm_min, &recv_rpm_max);
+    if (tx_toggle) {
+        spi_sender_send_fft_chunk(fft_chunk_seq, FFT_SPECTRUM_CHUNKS,
+                                  fft_spec_buf, FFT_DISPLAY_BINS,
+                                  &recv_cmd, &recv_sub_cmd,
+                                  &recv_vib_thr, &recv_cur_thr, &recv_temp_thr,
+                                  &recv_rpm_min, &recv_rpm_max);
+        fft_chunk_seq++;
+        if (fft_chunk_seq >= FFT_SPECTRUM_CHUNKS) fft_chunk_seq = 0;
+    } else {
+        spi_sender_send_full(accel.x, accel.y, accel.z, sq,
+                             temp_val, cur_ma_val, volt_mv_val, pow_mw_val,
+                             alarm_reason, sensor_fault, pump_state, fault_type,
+                             rt_tick_get() / RT_TICK_PER_SECOND,
+                             fc_imbalance, fc_misalign, fc_cavitation,
+                             0 /* fc_dryrun [废弃] */, fc_bearing,
+                             ac_vib, ac_temp,
+                             vib_thr, cur_thr, temp_thr, thr_modified,
+                             fft_rpm_min, fft_rpm_max, fft_cfg_mod,
+                             suggestion, fft_last_rpm,
+                             &recv_cmd, &recv_sub_cmd,
+                             &recv_vib_thr, &recv_cur_thr, &recv_temp_thr,
+                             &recv_rpm_min, &recv_rpm_max);
+    }
     rt_mutex_release(&g_spi_mutex);
 
     /* ── 处理从机网页端阈值更新 (sub_cmd=0x20) ── */
@@ -567,6 +590,7 @@ static void lcd_display_update(void)
     /* 传感器报警次数统计 */
     disp.alarm_cnt_vib  = g_sensor.alarm_cnt_vib;
     disp.alarm_cnt_temp = g_sensor.alarm_cnt_temp;
+
 
     /* INA219 电参数也来自 g_sensor */
     {

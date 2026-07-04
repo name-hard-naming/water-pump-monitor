@@ -59,9 +59,29 @@ typedef struct __attribute__((packed))
     uint16_t rpm_1x_min_hz;          /* FFT 1X基频搜索下限 (×10, Hz) — 偏移 53 */
     uint16_t rpm_1x_max_hz;          /* FFT 1X基频搜索上限 (×10, Hz) — 偏移 55 */
     uint8_t  fft_config_modified;    /* 1=FFT配置已被用户修改  — 偏移 57 */
-    uint8_t  spare[4];               /* 预留                   — 偏移 58 */
+    uint8_t  suggestion_fault;       /* FFT持续诊断建议类型(0=无) — 偏移 58 */
+    uint16_t fft_last_rpm;          /* 最近一次 FFT 估算转速(RPM) — 偏移 59 */
+    uint8_t  spare[1];               /* 预留                   — 偏移 61 */
     uint16_t tail;          /* 0x55AA                      — 偏移 62 */
 } pump_frame_t;             /* 总计 64 字节 */
+
+/* ==================== FFT 频谱分片帧 (64 字节, packed) ==================== */
+/*
+ * 主控端通过 SPI 交替发送传感器帧 (0xAA55) 和 FFT 频谱帧 (0xA55B)。
+ * 每帧携带 30 个 uint16_t bin，4 帧完成 120 bin 全频谱传输。
+ * 交替速率 25 Hz → 全频谱每 160 ms 刷新（SPI 50Hz × 1:1 交替）。
+ */
+#define FRAME_HEAD_FFT_SPECTRUM  0xA55B
+#define FFT_SPECTRUM_CHUNK_BINS  30
+#define FFT_SPECTRUM_CHUNKS      4
+
+typedef struct __attribute__((packed))
+{
+    uint16_t head;           /* 0xA55B                      — 偏移 0 */
+    uint8_t  chunk_id;       /* 0-3: 当前分片编号            — 偏移 2 */
+    uint8_t  total_chunks;   /* 4: 总分片数                  — 偏移 3 */
+    uint16_t bins[FFT_SPECTRUM_CHUNK_BINS]; /* 30 个频谱 bin — 偏移 4 */
+} fft_spectrum_frame_t;      /* 总计 64 字节 (2+1+1+60=64) */
 
 /* ==================== 从机→主控 控制帧 (64 字节, packed) ==================== */
 typedef struct __attribute__((packed))
@@ -127,6 +147,8 @@ int spi_sender_init(void);
  * @param  thr_modified  阈值是否已被用户修改
  * @param  rpm_min, rpm_max  FFT 1X基频搜索范围 (×10 Hz, 写入SPI帧供网页显示)
  * @param  fft_cfg_modified  FFT配置是否已被用户修改
+ * @param  suggestion_fault  FFT持续诊断建议类型 (0=无,1=不平衡,2=不对中,3=汽蚀,5=轴承)
+ * @param  fft_last_rpm      最近一次 FFT 估算转速 (RPM 整数)
  * @param  recv_cmd         输出: 从机返回的命令 (0x01=启动, 0x00=停止, 0xFF=无效)
  * @param  recv_sub_cmd     输出: 从机返回的子命令 (0x20=阈值更新, 0x21=FFT配置更新)
  * @param  recv_vib_thr     输出: 网页端设定的振动阈值 (sub_cmd=0x20时有效)
@@ -150,10 +172,36 @@ void spi_sender_send_full(int16_t ax, int16_t ay, int16_t az,
                           int32_t temp_thr, uint8_t thr_modified,
                           uint16_t rpm_min, uint16_t rpm_max,
                           uint8_t fft_cfg_modified,
+                          uint8_t suggestion_fault, uint16_t fft_last_rpm,
                           uint8_t *recv_cmd, uint8_t *recv_sub_cmd,
                           uint32_t *recv_vib_thr, int16_t *recv_cur_thr,
                           int32_t *recv_temp_thr,
                           uint16_t *recv_rpm_min, uint16_t *recv_rpm_max);
+
+/**
+ * @brief  通过 SPI 发送 FFT 频谱分片帧，并接收从机控制命令
+ *
+ * 与 spi_sender_send_full() 交替调用，实现传感器数据与频谱数据的时分复用。
+ * 从机响应处理与传感器帧完全一致（全双工：从机始终回复 slave_ctrl_frame_t）。
+ *
+ * @param  chunk_id      当前分片编号 (0-3)
+ * @param  total_chunks  总分片数 (4)
+ * @param  bins          频谱数据源数组 (uint16_t, FFT_DISPLAY_BINS 个元素)
+ * @param  bin_count     源数组元素个数 (120)
+ * @param  recv_cmd      输出: 从机返回的命令
+ * @param  recv_sub_cmd  输出: 从机返回的子命令
+ * @param  recv_vib_thr  输出: 网页端设定的振动阈值 (sub_cmd=0x20时有效)
+ * @param  recv_cur_thr  输出: 网页端设定的电流阈值 (sub_cmd=0x20时有效)
+ * @param  recv_temp_thr 输出: 网页端设定的温度阈值 (sub_cmd=0x20时有效)
+ * @param  recv_rpm_min  输出: 网页端设定的FFT 1X下限 (sub_cmd=0x21时有效)
+ * @param  recv_rpm_max  输出: 网页端设定的FFT 1X上限 (sub_cmd=0x21时有效)
+ */
+void spi_sender_send_fft_chunk(uint8_t chunk_id, uint8_t total_chunks,
+                                const uint16_t *bins, uint16_t bin_count,
+                                uint8_t *recv_cmd, uint8_t *recv_sub_cmd,
+                                uint32_t *recv_vib_thr, int16_t *recv_cur_thr,
+                                int32_t *recv_temp_thr,
+                                uint16_t *recv_rpm_min, uint16_t *recv_rpm_max);
 
 /**
  * @brief  通过 SPI 发送 WiFi 配置帧到联网端，并接收即时响应

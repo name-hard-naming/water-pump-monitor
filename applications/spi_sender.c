@@ -84,7 +84,7 @@ int spi_sender_init(void)
  * @brief 底层帧传输：CS拉低 → 全双工传输 → CS拉高
  * @return 传输成功返回 RT_EOK
  */
-static int send_frame(pump_frame_t *frame, slave_ctrl_frame_t *recv)
+static int send_frame(const void *tx_data, slave_ctrl_frame_t *recv)
 {
     if (spi_dev == RT_NULL)
     {
@@ -100,7 +100,7 @@ static int send_frame(pump_frame_t *frame, slave_ctrl_frame_t *recv)
 
     /* 全双工传输 64 字节：发送主控数据，同时接收从机控制帧 */
     rt_ssize_t ret = rt_spi_transfer(spi_dev,
-                                     frame,
+                                     tx_data,
                                      recv,
                                      sizeof(pump_frame_t));
 
@@ -140,6 +140,7 @@ void spi_sender_send_full(int16_t ax, int16_t ay, int16_t az,
                           int32_t temp_thr, uint8_t thr_modified,
                           uint16_t rpm_min, uint16_t rpm_max,
                           uint8_t fft_cfg_modified,
+                          uint8_t suggestion_fault, uint16_t fft_last_rpm,
                           uint8_t *recv_cmd, uint8_t *recv_sub_cmd,
                           uint32_t *recv_vib_thr, int16_t *recv_cur_thr,
                           int32_t *recv_temp_thr,
@@ -177,6 +178,8 @@ void spi_sender_send_full(int16_t ax, int16_t ay, int16_t az,
     frame.rpm_1x_min_hz          = rpm_min;
     frame.rpm_1x_max_hz          = rpm_max;
     frame.fft_config_modified    = fft_cfg_modified;
+    frame.suggestion_fault       = suggestion_fault;
+    frame.fft_last_rpm           = fft_last_rpm;
     frame.tail                 = 0x55AA;
 
     /* ── 全双工传输 ── */
@@ -217,6 +220,64 @@ void spi_sender_send_full(int16_t ax, int16_t ay, int16_t az,
             LOG_W("SPI recv head error: 0x%04X (expected 0x55AA)", recv.head);
         if (recv.tail != 0xAA55)
             LOG_W("SPI recv tail error: 0x%04X (expected 0xAA55)", recv.tail);
+        *recv_cmd = 0xFF;
+        if (recv_sub_cmd) *recv_sub_cmd = 0;
+    }
+}
+
+/**
+ * @brief  通过 SPI 发送 FFT 频谱分片帧，并接收从机控制命令
+ *
+ * 与 spi_sender_send_full() 交替调用，实现传感器数据与频谱数据的时分复用。
+ * 从机始终回复 slave_ctrl_frame_t（全双工），因此控制命令接收路径不受影响。
+ */
+void spi_sender_send_fft_chunk(uint8_t chunk_id, uint8_t total_chunks,
+                                const uint16_t *bins, uint16_t bin_count,
+                                uint8_t *recv_cmd, uint8_t *recv_sub_cmd,
+                                uint32_t *recv_vib_thr, int16_t *recv_cur_thr,
+                                int32_t *recv_temp_thr,
+                                uint16_t *recv_rpm_min, uint16_t *recv_rpm_max)
+{
+    fft_spectrum_frame_t frame;
+    memset(&frame, 0, sizeof(frame));
+
+    frame.head         = FRAME_HEAD_FFT_SPECTRUM;
+    frame.chunk_id     = chunk_id;
+    frame.total_chunks = total_chunks;
+
+    /* 从源数组拷贝当前分片 */
+    uint16_t start_idx = chunk_id * FFT_SPECTRUM_CHUNK_BINS;
+    uint16_t copy_count = FFT_SPECTRUM_CHUNK_BINS;
+    if (start_idx + copy_count > bin_count)
+        copy_count = bin_count - start_idx;
+
+    if (bins && copy_count > 0)
+        memcpy(frame.bins, bins + start_idx, copy_count * sizeof(uint16_t));
+
+    /* ── 全双工传输（从机始终回复 slave_ctrl_frame_t） ── */
+    slave_ctrl_frame_t recv;
+    memset(&recv, 0, sizeof(recv));
+
+    if (send_frame(&frame, &recv) != RT_EOK) {
+        *recv_cmd = 0xFF;
+        if (recv_sub_cmd) *recv_sub_cmd = 0;
+        return;
+    }
+
+    /* ── 验证接收帧完整性（与 sensor 帧相同逻辑） ── */
+    if (recv.head == 0x55AA && recv.tail == 0xAA55) {
+        *recv_cmd = recv.cmd;
+        if (recv_sub_cmd) *recv_sub_cmd = recv.sub_cmd;
+        if (recv.sub_cmd == CMD_THRESHOLD_UPDATE) {
+            if (recv_vib_thr)  *recv_vib_thr  = recv.vib_threshold;
+            if (recv_cur_thr)  *recv_cur_thr  = recv.cur_threshold;
+            if (recv_temp_thr) *recv_temp_thr = recv.temp_threshold;
+        }
+        if (recv.sub_cmd == CMD_FFT_CONFIG_UPDATE) {
+            if (recv_rpm_min) *recv_rpm_min = recv.rpm_1x_min_hz;
+            if (recv_rpm_max) *recv_rpm_max = recv.rpm_1x_max_hz;
+        }
+    } else {
         *recv_cmd = 0xFF;
         if (recv_sub_cmd) *recv_sub_cmd = 0;
     }
