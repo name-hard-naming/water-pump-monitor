@@ -443,14 +443,14 @@ static void create_tab_status(void)
         lv_label_set_text(fault_title, "故障统计");
         lv_obj_set_style_text_font(fault_title, &my_font_chinese_16, 0);
         lv_obj_set_style_text_color(fault_title, lv_color_hex(0xFFFF00), 0);
-        lv_obj_align(fault_title, LV_ALIGN_TOP_RIGHT, -8, 55);
+        lv_obj_align(fault_title, LV_ALIGN_TOP_RIGHT, -24, 55);
 
         #define FAULT_ROW(pfx, val, name, y) do { \
             pfx = lv_label_create(p); \
             lv_label_set_text(pfx, name); \
             lv_obj_set_style_text_font(pfx, &my_font_chinese_16, 0); \
             lv_obj_set_style_text_color(pfx, lv_color_hex(0xFFFFFF), 0); \
-            lv_obj_align(pfx, LV_ALIGN_TOP_LEFT, 146, y); \
+            lv_obj_align(pfx, LV_ALIGN_TOP_LEFT, 130, y); \
             val = lv_label_create(p); \
             lv_label_set_text(val, ": 0"); \
             lv_obj_set_style_text_font(val, &lv_font_montserrat_14, 0); \
