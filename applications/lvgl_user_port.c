@@ -473,7 +473,7 @@ static void create_tab_status(void)
     lv_label_set_text(maint_label, "");
     lv_obj_set_style_text_font(maint_label, &my_font_chinese_16, 0);
     lv_obj_set_style_text_color(maint_label, lv_color_hex(0xFFD700), LV_STATE_DEFAULT);
-    lv_obj_align(maint_label, LV_ALIGN_BOTTOM_MID, 0, -2);
+    lv_obj_align(maint_label, LV_ALIGN_BOTTOM_MID, 0, 3);
     lv_obj_add_flag(maint_label, LV_OBJ_FLAG_HIDDEN);
 
     /* 启停按钮和 WiFi 按钮已移至屏幕级和底部栏 */
@@ -525,13 +525,15 @@ static void create_tab_vib(void)
 
     /* 三轴折线图（范围 ±4000 mg，覆盖 ±8g 量程） */
     g_chart_vib = lv_chart_create(p);
-    lv_obj_set_size(g_chart_vib, 230, 220);
-    lv_obj_align(g_chart_vib, LV_ALIGN_TOP_MID, 0, 24);
+    lv_obj_set_size(g_chart_vib, 185, 170);
+    lv_obj_align(g_chart_vib, LV_ALIGN_TOP_LEFT, 48, 24);
     lv_chart_set_type(g_chart_vib, LV_CHART_TYPE_LINE);
     lv_chart_set_point_count(g_chart_vib, CHART_POINT_CNT);
     lv_chart_set_range(g_chart_vib, LV_CHART_AXIS_PRIMARY_Y, -4000, 4000);
     lv_chart_set_update_mode(g_chart_vib, LV_CHART_UPDATE_MODE_SHIFT);
     lv_chart_set_div_line_count(g_chart_vib, 5, 10);
+    lv_chart_set_axis_tick(g_chart_vib, LV_CHART_AXIS_PRIMARY_Y, 4, 2, 5, 2, true, 55);
+    lv_obj_set_style_text_color(g_chart_vib, lv_color_hex(0xCCCCCC), LV_PART_TICKS);
 
     /* X 轴 — 红色 */
     g_ser_acc_x = lv_chart_add_series(g_chart_vib, lv_color_hex(0xFF4444), LV_CHART_AXIS_PRIMARY_Y);
@@ -586,14 +588,17 @@ static void create_tab_temp_cur(void)
 
     /* 双Y轴图 */
     g_chart_tc = lv_chart_create(p);
-    lv_obj_set_size(g_chart_tc, 230, 220);
-    lv_obj_align(g_chart_tc, LV_ALIGN_TOP_MID, 0, 24);
+    lv_obj_set_size(g_chart_tc, 158, 170);
+    lv_obj_align(g_chart_tc, LV_ALIGN_TOP_LEFT, 15, 24);
     lv_chart_set_type(g_chart_tc, LV_CHART_TYPE_LINE);
     lv_chart_set_point_count(g_chart_tc, CHART_POINT_CNT);
     lv_chart_set_range(g_chart_tc, LV_CHART_AXIS_PRIMARY_Y, 0, 80);
     lv_chart_set_range(g_chart_tc, LV_CHART_AXIS_SECONDARY_Y, 0, 3000);
     lv_chart_set_update_mode(g_chart_tc, LV_CHART_UPDATE_MODE_SHIFT);
     lv_chart_set_div_line_count(g_chart_tc, 4, 10);
+    lv_chart_set_axis_tick(g_chart_tc, LV_CHART_AXIS_PRIMARY_Y, 4, 2, 5, 2, true, 30);
+    lv_chart_set_axis_tick(g_chart_tc, LV_CHART_AXIS_SECONDARY_Y, 4, 2, 5, 2, true, 50);
+    lv_obj_set_style_text_color(g_chart_tc, lv_color_hex(0xCCCCCC), LV_PART_TICKS);
 
     /* 温度（橙色，左轴） */
     g_ser_temp = lv_chart_add_series(g_chart_tc, lv_color_hex(0xFF8800), LV_CHART_AXIS_PRIMARY_Y);
@@ -617,7 +622,7 @@ static void chart_fft_draw_cb(lv_event_t *e)
     if (!lv_obj_draw_part_check_type(dsc, &lv_chart_class, LV_CHART_DRAW_PART_TICK_LABEL))
         return;
     if (dsc->id == LV_CHART_AXIS_PRIMARY_X && dsc->text) {
-        static const char *names[] = {"不平衡","不对中","汽蚀","轴承","异常振","温度高"};
+        static const char *names[] = {"衡","中","蚀","承","振","温"};
         if (dsc->value >= 0 && dsc->value < 6)
             lv_snprintf(dsc->text, dsc->text_length, "%s", names[dsc->value]);
     }
@@ -647,15 +652,19 @@ static void create_tab_fft(void)
 
     /* 柱状图 */
     g_chart_fft = lv_chart_create(p);
-    lv_obj_set_size(g_chart_fft, 230, 220);
-    lv_obj_align(g_chart_fft, LV_ALIGN_TOP_MID, 0, 24);
+    lv_obj_set_size(g_chart_fft, 170, 165);
+    lv_obj_align(g_chart_fft, LV_ALIGN_TOP_LEFT, 30, 24);
     lv_chart_set_type(g_chart_fft, LV_CHART_TYPE_BAR);
     lv_chart_set_point_count(g_chart_fft, 6);
     lv_chart_set_range(g_chart_fft, LV_CHART_AXIS_PRIMARY_Y, 0, fft_y_max);
     lv_chart_set_div_line_count(g_chart_fft, 4, 6);
+    lv_chart_set_axis_tick(g_chart_fft, LV_CHART_AXIS_PRIMARY_Y, 4, 2, 5, 2, true, 30);
+    lv_chart_set_axis_tick(g_chart_fft, LV_CHART_AXIS_PRIMARY_X, 0, 0, 6, 1, true, 30);
+    lv_obj_set_style_text_color(g_chart_fft, lv_color_hex(0xCCCCCC), LV_PART_TICKS);
 
     g_ser_fft = lv_chart_add_series(g_chart_fft, lv_color_hex(0xFF4444), LV_CHART_AXIS_PRIMARY_Y);
     lv_chart_set_ext_y_array(g_chart_fft, g_ser_fft, fft_bar_data);
+    lv_obj_set_style_text_font(g_chart_fft, &my_font_chinese_16, LV_PART_TICKS);
 
     /* X 轴刻度 — 故障名称 */
     lv_obj_add_event_cb(g_chart_fft, chart_fft_draw_cb, LV_EVENT_DRAW_PART_BEGIN, NULL);
@@ -777,11 +786,11 @@ static void display_refresh(void)
         lv_coord_t chart_y = lv_obj_get_y(g_chart_fft);
         lv_coord_t chart_w = lv_obj_get_width(g_chart_fft);
         lv_coord_t chart_h = lv_obj_get_height(g_chart_fft);
-        /* 推算绘图区（扣除刻度标签预留空间，约 35px 左侧 + 15px 底部） */
-        lv_coord_t plot_x = chart_x + 35;
-        lv_coord_t plot_w = chart_w - 40;
+        /* 推算绘图区（扣除刻度标签预留空间，约 30px 左侧 + 25px 底部） */
+        lv_coord_t plot_x = chart_x + 30;
+        lv_coord_t plot_w = chart_w - 38;
         lv_coord_t plot_y = chart_y + 5;
-        lv_coord_t plot_h = chart_h - 25;
+        lv_coord_t plot_h = chart_h - 30;
 
         for (int i = 0; i < 6; i++) {
             lv_coord_t val = fft_bar_data[i];
@@ -797,7 +806,7 @@ static void display_refresh(void)
             lv_obj_clear_flag(fft_bar_labels[i], LV_OBJ_FLAG_HIDDEN);
 
             /* 计算柱子顶部位置 */
-            lv_coord_t bar_w = plot_w / 6 - 4;
+            lv_coord_t bar_w = plot_w / 6 - 8;
             lv_coord_t bar_x = plot_x + i * (plot_w / 6) + (plot_w / 6 - bar_w) / 2;
             /* 反向 Y：柱子越高 → 顶部越靠上（小 y） */
             lv_coord_t bar_h = (lv_coord_t)((int32_t)val * plot_h / fft_y_max);
