@@ -761,6 +761,9 @@ static void spi_slave_task(void *pvParameters)
                 uint8_t actual_state = local_recv.sensor.pump_state & 0x7F;
                 local_recv.sensor.pump_state = actual_state;
 
+                // 提取报警原因，用于区分"传感器报警停机"和"用户主动停机"
+                uint8_t alarm_reason = local_recv.sensor.alarm_reason;
+
                 // 跟踪 pump_cmd 与主控实际状态同步
                 // LCD/传感器本地操作会改变 pump_state，但 ESP32S3 的 pump_cmd
                 // 不会自动感知。此处检测 pump_state 变化并同步 pump_cmd，
@@ -770,6 +773,10 @@ static void spi_slave_task(void *pvParameters)
                 //   的正反馈振荡。若 pump_state 因远程命令自身而改变，不加冷却
                 //   会形成"START→清报警→pump_state=1→同步cmd=1→发START→..."
                 //   的无限循环。2 秒冷却期打断此环路。
+                //
+                // ★ 报警原因过滤：仅当泵停止是用户主动操作（LCD/网页端按钮）
+                //   时才同步 pump_cmd=0。若是纯传感器报警（振动/温度/电流），
+                //   不同步 pump_cmd，避免传感器报警被误转为"远程停止"。
                 {
                     static uint8_t   last_pump_state   = 0xFF;
                     static TickType_t last_sync_tick    = 0;
@@ -782,11 +789,27 @@ static void spi_slave_task(void *pvParameters)
                         TickType_t now = xTaskGetTickCount();
                         if ((now - last_sync_tick) * portTICK_PERIOD_MS
                             >= PUMP_SYNC_COOLDOWN_MS) {
-                            pump_cmd = actual_state;
+                            if (actual_state == 1) {
+                                /* 泵启动 → 总是同步（不管谁启动的） */
+                                pump_cmd = 1;
+                            } else {
+                                /* 泵停止 (actual_state == 0)
+                                 * 仅当非纯传感器报警时才同步 pump_cmd：
+                                 * - 纯传感器报警 (VIB|TEMP|CUR) → 不同步
+                                 * - 用户操作 (LOCAL|REMOTE) → 同步
+                                 * - 正常运行变停止 (alarm_reason==0) → 同步 */
+                                int is_sensor_only =
+                                    (alarm_reason & 0x07) != 0   /* VIB|TEMP|CUR */
+                                    && (alarm_reason & 0x18) == 0; /* 无 LOCAL|REMOTE */
+                                if (!is_sensor_only) {
+                                    pump_cmd = 0;
+                                }
+                            }
                             last_sync_tick = now;
                             ESP_LOGI(TAG, "[SPI] Pump state changed %u->%u, "
-                                     "pump_cmd synced",
-                                     last_pump_state, actual_state);
+                                     "alarm_reason=0x%02X, pump_cmd=%d",
+                                     last_pump_state, actual_state,
+                                     alarm_reason, pump_cmd);
                             last_pump_state = actual_state;
                         }
                         /* 冷却期内不更新 last_pump_state：保留旧值，
