@@ -12,7 +12,7 @@
 
 #include <rtthread.h>
 
-/* 启动硬件看门狗（3 秒超时），由 INIT_APP_EXPORT 自动调用 */
+/* 启动硬件看门狗（3 秒超时），由 main() 在硬件初始化后显式调用 */
 int start_watchdog(void);
 
 /* 喂狗接口，在长时间阻塞操作中周期性调用以防止复位 */

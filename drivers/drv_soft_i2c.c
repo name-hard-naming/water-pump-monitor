@@ -205,7 +205,11 @@ int rt_hw_i2c_init(void)
         i2c_obj[i].i2c2_bus.priv = &i2c_obj[i].ops;
         stm32_i2c_gpio_init(&i2c_obj[i]);
         result = rt_i2c_bit_add_bus(&i2c_obj[i].i2c2_bus, soft_i2c_config[i].bus_name);
-        RT_ASSERT(result == RT_EOK);
+        if (result != RT_EOK)
+        {
+            LOG_E("I2C bus '%s' registration failed, ret=%d", soft_i2c_config[i].bus_name, result);
+            continue;
+        }
         stm32_i2c_bus_unlock(&soft_i2c_config[i]);
 
         LOG_D("software simulation %s init done, pin scl: %d, pin sda %d",

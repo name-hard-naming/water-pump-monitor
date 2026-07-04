@@ -509,7 +509,11 @@ static int rt_hw_spi_bus_init(void)
         }
 
         result = rt_spi_bus_register(&spi_bus_obj[i].spi_bus, spi_config[i].bus_name, &stm_spi_ops);
-        RT_ASSERT(result == RT_EOK);
+        if (result != RT_EOK)
+        {
+            LOG_E("SPI bus '%s' registration failed, ret=%d", spi_config[i].bus_name, result);
+            continue;
+        }
 
         LOG_D("%s bus init done", spi_config[i].bus_name);
     }
@@ -550,9 +554,8 @@ rt_err_t rt_hw_spi_device_attach(const char *bus_name, const char *device_name, 
     if (result != RT_EOK)
     {
         LOG_E("%s attach to %s faild, %d\n", device_name, bus_name, result);
+        return result;
     }
-
-    RT_ASSERT(result == RT_EOK);
 
     LOG_D("%s attach to %s done", device_name, bus_name);
 

@@ -51,8 +51,9 @@ int start_watchdog(void)
     LOG_I("Hardware Watchdog started successfully. Timeout: %d seconds.", timeout);
     return RT_EOK;
 }
-/* 使用 RT-Thread 的自动初始化宏，应用层启动时自动执行该函数 */
-INIT_APP_EXPORT(start_watchdog);
+/* 看门狗不再通过 INIT_APP_EXPORT 自动启动。
+ * 改由 main() 在 system_hw_init() 之后、create_threads() 之前显式调用，
+ * 消除 INIT_APP_EXPORT 阶段到 main() 入口之间的喂狗空窗期。 */
 
 /**
  * @brief  暴露给其他线程调用的喂狗接口

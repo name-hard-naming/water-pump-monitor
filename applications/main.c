@@ -1537,6 +1537,27 @@ static void create_threads(void)
     }
 }
 
+/* RT_ASSERT 断言失败时复位系统而非永久挂起。
+ * LVGL 断言经由 lv_rt_thread_conf.h → RT_ASSERT(0) 也走此路径。
+ * 嵌入式设备上重启远比永远卡死在蓝屏/黑屏好。 */
+static void pump_assert_hook(const char *ex, const char *func, rt_size_t line)
+{
+    rt_kprintf("RT_ASSERT FAILED: (%s) at %s:%d, resetting...\n", ex, func, line);
+    rt_hw_cpu_reset();
+}
+
+/* 在 INIT_PREV_EXPORT 阶段提前注册断言钩子。
+ * 必须在 LVGL 线程启动（INIT_ENV_EXPORT）之前完成，
+ * 否则差电源环境下 LVGL 早期内存分配/指针校验失败时
+ * rt_assert_hook 仍为 NULL → while(dummy==0) → 永久蓝屏/黑屏。
+ * main() 中的 rt_assert_set_hook 保留作为双重保险。 */
+static int pump_early_assert_init(void)
+{
+    rt_assert_set_hook(pump_assert_hook);
+    return 0;
+}
+INIT_BOARD_EXPORT(pump_early_assert_init);
+
 /* ==================== 主入口 ==================== */
 /*
  * 线程架构（5 线程 + 事件驱动报警）：
@@ -1544,9 +1565,16 @@ static void create_threads(void)
  *   wdt_feed (pri 5,  500ms) — 独立喂狗，不访问任何外设，可抢占全部传感器线程
  *   vib_mon  (pri 8,  20ms)  — MPU6050 @ 50Hz + FFT 400Hz 突发采集
  *   ina_mon  (pri 9,  500ms) — INA219 电参数 + 空转重试循环 + SPI + LCD
- *   main     (pri 10)        — 仅初始化 + 空循环（喂狗+阻塞）
+ *   main     (pri 10)        — 初始化：system_hw_init() → start_watchdog() → create_threads()
+ *                               之后空循环（sleep 1s）
  *   temp_mon (pri 15, 1000ms)— DS18B20 @ 1Hz，超标 → trigger_alarm()
  *   LVGL     (pri 20)        — 独立 GUI 刷新
+ *
+ * 看门狗启动时机：
+ *   在 main() 入口处、system_hw_init() 之前启动。
+ *   原因：system_hw_init() 包含 I2C/SPI/LCD 等外设初始化，差电源下
+ *   可能因电压跌落/EMI 导致外设通信异常而卡死。看门狗提前启动确保
+ *   任何初始化阶段的 hang 都会在 3s 后被硬件自动复位。
  *
  * 看门狗保护策略（纵深防御）：
  *   - wdt_feed 线程：最高优先级独立喂狗，即使所有传感器线程因 I2C 卡死
@@ -1558,16 +1586,23 @@ static void create_threads(void)
  */
 int main(void)
 {
-    /* 看门狗在 INIT_APP_EXPORT 中启动（main 之前），
-     * 到此处可能已耗时数秒。立即喂狗防止超时复位。 */
-    feed_dog();
+    /* 在任何 RT_ASSERT 触发时复位系统，而非永久挂起 */
+    rt_assert_set_hook(pump_assert_hook);
+
+    /* 硬件看门狗最先启动（3s 超时），后续 system_hw_init() 中的所有
+     * 外设初始化（I2C/SPI/LCD 等）均受保护。若初始化因电源噪声等卡死，
+     * 3 秒后硬件自动复位重试，而非永久蓝屏/黑屏。 */
+    if (start_watchdog() != RT_EOK) {
+        LOG_E("Watchdog init failed, system will not auto-reset on hang!");
+    }
+    feed_dog();  /* 启动后立即喂一次，覆盖后续 init 消耗的时间 */
 
     LOG_I("PUMP-1 System Starting (multi-thread, decentralized alarm)...");
 
-    /* 硬件初始化（一次性） */
+    /* 硬件初始化（一次性），受看门狗保护 */
     system_hw_init();
 
-    /* 启动传感器子线程 */
+    /* 启动传感器子线程（wdt_feed 在最前，优先创建，接管喂狗） */
     create_threads();
 
     /* 主循环：仅喂狗 + 阻塞（所有业务逻辑在各传感器线程中） */
