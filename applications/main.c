@@ -65,10 +65,10 @@
 
 /* 空转重试循环参数 */
 #define RESTART_DELAY_CYCLES     6        /* 停泵等待 3s（6 × 500ms） */
-#define RESTART_GRACE_CYCLES     6        /* 冷却期 3s（6 × 500ms），结束后判定空转 */
+#define RESTART_GRACE_CYCLES     4        /* 冷却期 2s（4 × 500ms），结束后判定空转 */
 #define VIB_SPI_LCD_INTERVAL     10       /* 振动线程每 10 次采样做一次 SPI+LCD（200ms） */
 #define ALARM_MIN_HOLD_TICKS     (RT_TICK_PER_SECOND * 3)       /* 报警强制持续 3s，防停泵后振动未完全衰减就解警 → 重启 → 再报警振荡 */
-#define POST_CLEAR_GRACE_TICKS   (RT_TICK_PER_SECOND * 4)       /* 解警后 4s 内不触发空转，等电流爬升并稳定 */
+#define POST_CLEAR_GRACE_TICKS   (RT_TICK_PER_SECOND * 2)       /* 解警后 2s 内不触发空转，等电流爬升并稳定 */
 #define POST_CLEAR_VIB_GRACE_TICKS (RT_TICK_PER_SECOND * 2)     /* 解警后 2s 内跳过振动检测，防启动浪涌误触发 */
 #define REMOTE_CMD_COOLDOWN_TICKS (RT_TICK_PER_SECOND * 2)   /* 远程命令冷却期 2s，打破 ESP32 pump_state 反馈振荡 */
 
