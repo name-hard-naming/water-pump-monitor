@@ -539,7 +539,7 @@ static void create_tab_vib(void)
     lv_label_set_text(vib_y_pfx, "Y:");
     lv_obj_set_style_text_font(vib_y_pfx, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(vib_y_pfx, lv_color_hex(0x44DD44), 0);
-    lv_obj_align(vib_y_pfx, LV_ALIGN_TOP_LEFT, 100, 4);
+    lv_obj_align(vib_y_pfx, LV_ALIGN_TOP_LEFT, 87, 4);
 
     vib_y_val = lv_label_create(p);
     lv_label_set_text(vib_y_val, "----");
@@ -551,7 +551,7 @@ static void create_tab_vib(void)
     lv_label_set_text(vib_z_pfx, "Z:");
     lv_obj_set_style_text_font(vib_z_pfx, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(vib_z_pfx, lv_color_hex(0x4488FF), 0);
-    lv_obj_align(vib_z_pfx, LV_ALIGN_TOP_LEFT, 172, 4);
+    lv_obj_align(vib_z_pfx, LV_ALIGN_TOP_LEFT, 159, 4);
 
     vib_z_val = lv_label_create(p);
     lv_label_set_text(vib_z_val, "----");
@@ -562,7 +562,7 @@ static void create_tab_vib(void)
     /* 三轴折线图（范围 ±4000 mg，覆盖 ±8g 量程） */
     g_chart_vib = lv_chart_create(p);
     lv_obj_set_size(g_chart_vib, 185, 170);
-    lv_obj_align(g_chart_vib, LV_ALIGN_TOP_LEFT, 48, 24);
+    lv_obj_align(g_chart_vib, LV_ALIGN_TOP_LEFT, 35, 24);
     lv_chart_set_type(g_chart_vib, LV_CHART_TYPE_LINE);
     lv_chart_set_point_count(g_chart_vib, CHART_POINT_CNT);
     lv_chart_set_range(g_chart_vib, LV_CHART_AXIS_PRIMARY_Y, -4000, 4000);
@@ -670,7 +670,7 @@ static void create_tab_fft(void)
     /* 频谱柱状图 — draw_size=50 参照温电图电流轴，容纳 4 位刻度数字 */
     g_chart_fft = lv_chart_create(p);
     lv_obj_set_size(g_chart_fft, 187, 155);
-    lv_obj_align(g_chart_fft, LV_ALIGN_TOP_LEFT, 50, 24);
+    lv_obj_align(g_chart_fft, LV_ALIGN_TOP_LEFT, 27, 24);
     lv_chart_set_type(g_chart_fft, LV_CHART_TYPE_BAR);
     lv_chart_set_point_count(g_chart_fft, FFT_DISPLAY_BINS);
     lv_chart_set_range(g_chart_fft, LV_CHART_AXIS_PRIMARY_Y, 0, fft_y_max);
