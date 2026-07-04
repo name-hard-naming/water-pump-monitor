@@ -18,6 +18,9 @@
 #include "fft_config_ui.h"       /* FFT配置页面 */
 #include <rtthread.h>
 
+/* main.c 中定义，LVGL 首次渲染完成后置 1，main 线程超时检测此标志 */
+extern volatile int g_lvgl_ready;
+
 /****************************
  * 显示驱动部分
  ****************************/
@@ -1176,4 +1179,7 @@ void lv_user_gui_init(void)
     wifi_config_ui_create(lv_scr_act());
     threshold_config_ui_create(lv_scr_act());
     fft_config_ui_create(lv_scr_act());
+
+    /* 通知 main 线程：LVGL 首次渲染已完成，蓝屏应该已被 UI 覆盖 */
+    g_lvgl_ready = 1;
 }

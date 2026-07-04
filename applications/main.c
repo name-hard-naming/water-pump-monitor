@@ -1584,6 +1584,9 @@ INIT_BOARD_EXPORT(pump_early_assert_init);
  *   - I2C 连续失败退避：超过 10 次后切换 100ms 间隔，防止死循环。
  *   - FFT 采集期间暂停 SPI+LCD：避免 400Hz 下的 SPI 风暴和互斥锁争用。
  */
+/* LVGL 线程完成首次渲染后置 1，main 线程等待此标志 */
+volatile int g_lvgl_ready = 0;
+
 int main(void)
 {
     /* 在任何 RT_ASSERT 触发时复位系统，而非永久挂起 */
@@ -1604,6 +1607,16 @@ int main(void)
 
     /* 启动传感器子线程（wdt_feed 在最前，优先创建，接管喂狗） */
     create_threads();
+
+    /* 等待 LVGL 线程完成首次渲染。若 LVGL 在触摸初始化（ft6336g_init
+     * 的 I2C 操作）或 UI 创建中永久阻塞，10 秒后主动复位而非永远蓝屏。 */
+    for (int i = 0; i < 10 && !g_lvgl_ready; i++) {
+        feed_dog();
+        rt_thread_mdelay(1000);
+    }
+    if (!g_lvgl_ready) {
+        rt_hw_cpu_reset();
+    }
 
     /* 主循环：仅喂狗 + 阻塞（所有业务逻辑在各传感器线程中） */
     while (1)
