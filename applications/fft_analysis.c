@@ -48,6 +48,10 @@ static arm_rfft_fast_instance_f32 g_fft_instance;
 
 static int g_fft_initialized = 0;
 
+/* 最近一次 FFT 结果缓存（fft_analyze 写入，getter 只读） */
+static float   g_last_rpm   = 0.0f;
+static uint8_t g_last_fault = PUMP_FAULT_NONE;
+
 /* ==================== 内部初始化 ==================== */
 static int fft_ensure_init(void)
 {
@@ -407,8 +411,20 @@ pump_fault_type_t fft_analyze(const float32_t *samples_x,
     }
 
     /* ── 步骤 4: 故障分类 ── */
-    return classify_fault(g_magnitude, FFT_SIZE / 2);
+    pump_fault_type_t result = classify_fault(g_magnitude, FFT_SIZE / 2);
+
+    /* 缓存结果供 getter 读取 */
+    g_last_fault = (uint8_t)result;
+    if (rpm_estimated) g_last_rpm = *rpm_estimated;
+
+    return result;
 }
+
+/* ── 频谱 getter ── */
+const float32_t *fft_get_spectrum(void) { return g_magnitude; }
+float fft_get_last_rpm(void)             { return g_last_rpm; }
+pump_fault_type_t fft_get_last_fault(void) { return (pump_fault_type_t)g_last_fault; }
+uint32_t fft_get_spectrum_bins(void)     { return MAG_BUF_SIZE; }
 
 /**
  * @brief 获取故障类型的中文名称

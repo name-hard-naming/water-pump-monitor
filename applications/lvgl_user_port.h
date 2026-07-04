@@ -54,6 +54,13 @@ struct pump_display_data {
     uint16_t fft_rpm_1x_min_hz;       /* FFT 1X基频搜索下限 (×10, Hz) */
     uint16_t fft_rpm_1x_max_hz;       /* FFT 1X基频搜索上限 (×10, Hz) */
     uint8_t  fft_config_modified;     /* 1=FFT配置已被用户修改 */
+
+    /* ── FFT 实时频谱数据（vib_mon 写入，LVGL 线程只读，~120 bins 下采样） ── */
+#define FFT_DISPLAY_BINS  120
+    uint16_t fft_spectrum[FFT_DISPLAY_BINS];  /* 下采样幅度，分辨率 ~1.67 Hz/bin */
+    float    fft_last_rpm;           /* 最近一次 FFT 估算转速 */
+    uint8_t  fft_last_fault;         /* 最近一次 FFT 故障类型 */
+    uint8_t  fft_spectrum_fresh;     /* 1=有新频谱数据待显示 */
 };
 
 void lv_port_disp_init(void);

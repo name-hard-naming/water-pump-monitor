@@ -218,22 +218,38 @@ static lv_obj_t *g_chart_vib;
 static lv_chart_series_t *g_ser_acc_x, *g_ser_acc_y, *g_ser_acc_z;
 static lv_obj_t *g_chart_tc;         /* 温/电 双Y轴图 */
 static lv_chart_series_t *g_ser_temp, *g_ser_cur;
-static lv_obj_t *g_chart_fft;        /* FFT 柱状图 */
-static lv_chart_series_t *g_ser_fft;
-static lv_coord_t fft_bar_data[6];
 
 /* 图表当前值标签 */
-static lv_obj_t *vib_x_pfx, *vib_x_val;  /* 振动图 X/Y/Z 拆分标签 */
+static lv_obj_t *vib_x_pfx, *vib_x_val;
 static lv_obj_t *vib_y_pfx, *vib_y_val;
 static lv_obj_t *vib_z_pfx, *vib_z_val;
-static lv_obj_t *tc_temp_pfx, *tc_temp_val; /* 温/电图 拆分标签 */
+static lv_obj_t *tc_temp_pfx, *tc_temp_val;
 static lv_obj_t *tc_cur_pfx, *tc_cur_val;
 
 /* 报警上升沿 + 阈值缓存 */
 static int prev_alarm_active = 0;
 
-/* FFT 柱状图 Y 轴自适应 */
-static lv_coord_t fft_y_max = 10;
+/* FFT 柱状图（频谱） — Tab 3 实时频谱 */
+static lv_obj_t *g_chart_fft;
+static lv_chart_series_t *g_ser_fft;
+static lv_coord_t fft_bar_data[FFT_DISPLAY_BINS];
+static lv_coord_t fft_y_max = 100;
+static lv_obj_t *g_fft_rpm_info;    /* 诊断信息标签 */
+
+/* 频谱 X 轴刻度标签 — 频率 Hz */
+static void chart_fft_draw_cb(lv_event_t *e)
+{
+    lv_obj_draw_part_dsc_t *dsc = lv_event_get_draw_part_dsc(e);
+    if (!lv_obj_draw_part_check_type(dsc, &lv_chart_class, LV_CHART_DRAW_PART_TICK_LABEL))
+        return;
+    if (dsc->id == LV_CHART_AXIS_PRIMARY_X && dsc->text) {
+        if (dsc->value % 30 == 0)
+            lv_snprintf(dsc->text, dsc->text_length, "%d",
+                        (int)(dsc->value * 200 / FFT_DISPLAY_BINS));
+        else
+            dsc->text[0] = '\0';
+    }
+}
 
 /****************************
  * 前向声明（回调函数在文件末尾定义）
@@ -615,73 +631,46 @@ static void create_tab_temp_cur(void)
 }
 
 /****************************
- * Tab 3: FFT 柱状图
+ * Tab 3: FFT 实时频谱
  ****************************/
-
-/* 自定义 X 轴刻度标签 — 故障名称 */
-static void chart_fft_draw_cb(lv_event_t *e)
-{
-    lv_obj_draw_part_dsc_t *dsc = lv_event_get_draw_part_dsc(e);
-    if (!lv_obj_draw_part_check_type(dsc, &lv_chart_class, LV_CHART_DRAW_PART_TICK_LABEL))
-        return;
-    if (dsc->id == LV_CHART_AXIS_PRIMARY_X && dsc->text) {
-        static const char *names[] = {"衡","中","蚀","承","振","温"};
-        if (dsc->value >= 0 && dsc->value < 6)
-            lv_snprintf(dsc->text, dsc->text_length, "%s", names[dsc->value]);
-    }
-}
-
-/* FFT 柱状图每根柱子顶部的数值标签（6 个静态标签，在 display_refresh 中更新位置） */
-static lv_obj_t *fft_bar_labels[6];
-
-/* 柱状图 — 在柱子顶部显示数值（POST_END 回调，遍历数据点坐标） */
-static void chart_fft_post_draw_cb(lv_event_t *e)
-{
-    /* ponytail: 在 display_refresh 中用 lv_chart_get_point_pos_by_id 更新标签位置，
-     * 比在 draw 回调中绘图更可靠。此回调仅保留以免编译警告。 */
-    (void)e;
-}
-
 static void create_tab_fft(void)
 {
     lv_obj_t *p = lv_tabview_add_tab(g_tabview, "FFT");
 
     /* 标题 */
     lv_obj_t *title = lv_label_create(p);
-    lv_label_set_text(title, "故障次数统计");
+    lv_label_set_text(title, "FFT 实时频谱");
     lv_obj_set_style_text_font(title, &my_font_chinese_16, 0);
     lv_obj_set_style_text_color(title, lv_color_hex(0xFFFF00), 0);
     lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 4);
 
-    /* 柱状图 */
+    /* 频谱柱状图 */
     g_chart_fft = lv_chart_create(p);
-    lv_obj_set_size(g_chart_fft, 170, 165);
-    lv_obj_align(g_chart_fft, LV_ALIGN_TOP_LEFT, 30, 24);
+    lv_obj_set_size(g_chart_fft, 200, 155);
+    lv_obj_align(g_chart_fft, LV_ALIGN_TOP_LEFT, 25, 24);
     lv_chart_set_type(g_chart_fft, LV_CHART_TYPE_BAR);
-    lv_chart_set_point_count(g_chart_fft, 6);
+    lv_chart_set_point_count(g_chart_fft, FFT_DISPLAY_BINS);
     lv_chart_set_range(g_chart_fft, LV_CHART_AXIS_PRIMARY_Y, 0, fft_y_max);
-    lv_chart_set_div_line_count(g_chart_fft, 4, 6);
+    lv_chart_set_range(g_chart_fft, LV_CHART_AXIS_PRIMARY_X, 0, FFT_DISPLAY_BINS);
+    lv_chart_set_div_line_count(g_chart_fft, 3, 4);
     lv_chart_set_axis_tick(g_chart_fft, LV_CHART_AXIS_PRIMARY_Y, 4, 2, 5, 2, true, 30);
-    lv_chart_set_axis_tick(g_chart_fft, LV_CHART_AXIS_PRIMARY_X, 0, 0, 6, 1, true, 30);
+    lv_chart_set_axis_tick(g_chart_fft, LV_CHART_AXIS_PRIMARY_X, 0, 0, FFT_DISPLAY_BINS, 10, true, 22);
     lv_obj_set_style_text_color(g_chart_fft, lv_color_hex(0xCCCCCC), LV_PART_TICKS);
+    lv_obj_set_style_text_font(g_chart_fft, &lv_font_montserrat_14, LV_PART_TICKS);
 
-    g_ser_fft = lv_chart_add_series(g_chart_fft, lv_color_hex(0xFF4444), LV_CHART_AXIS_PRIMARY_Y);
+    g_ser_fft = lv_chart_add_series(g_chart_fft, lv_color_hex(0x00CCFF), LV_CHART_AXIS_PRIMARY_Y);
     lv_chart_set_ext_y_array(g_chart_fft, g_ser_fft, fft_bar_data);
-    lv_obj_set_style_text_font(g_chart_fft, &my_font_chinese_16, LV_PART_TICKS);
-
-    /* X 轴刻度 — 故障名称 */
+    memset(fft_bar_data, 0, sizeof(fft_bar_data));
     lv_obj_add_event_cb(g_chart_fft, chart_fft_draw_cb, LV_EVENT_DRAW_PART_BEGIN, NULL);
-    /* 柱子顶部数值 — 用 POST_END 注册，实际位置在 display_refresh 中更新 */
-    lv_obj_add_event_cb(g_chart_fft, chart_fft_post_draw_cb, LV_EVENT_DRAW_POST_END, NULL);
 
-    /* 6 个柱子顶部数值标签（作为柱状图子对象，在 display_refresh 中更新位置和文本） */
-    for (int i = 0; i < 6; i++) {
-        fft_bar_labels[i] = lv_label_create(g_chart_fft);
-        lv_label_set_text(fft_bar_labels[i], "0");
-        lv_obj_set_style_text_font(fft_bar_labels[i], &lv_font_montserrat_14, 0);
-        lv_obj_set_style_text_color(fft_bar_labels[i], lv_color_hex(0xFFFFFF), 0);
-        lv_obj_add_flag(fft_bar_labels[i], LV_OBJ_FLAG_HIDDEN);
-    }
+    /* 频率标尺由 chart_fft_draw_cb 在 chart tick 上绘制，无需手动 label */
+
+    /* 诊断信息 */
+    g_fft_rpm_info = lv_label_create(p);
+    lv_label_set_text(g_fft_rpm_info, "转速: -- RPM  诊断: --");
+    lv_obj_set_style_text_font(g_fft_rpm_info, &my_font_chinese_16, 0);
+    lv_obj_set_style_text_color(g_fft_rpm_info, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_align(g_fft_rpm_info, LV_ALIGN_TOP_MID, 0, 205);
 }
 
 /****************************
@@ -761,62 +750,36 @@ static void display_refresh(void)
         }
     }
 
-    /* FFT 柱状图数据 */
+    /* FFT 频谱数据更新 — 始终更新，不依赖 fresh 标志
+     * ponytail: fft_spectrum_fresh 可能被多线程竞态破坏，无条件更新
+     * 频谱柱状图，Y 轴缩小阈值从 /4 加宽到 /10 防止泵停机时跳变。 */
     {
-        fft_bar_data[0] = (lv_coord_t)(d.fault_cnt_imbalance > 32767 ? 32767 : d.fault_cnt_imbalance);
-        fft_bar_data[1] = (lv_coord_t)(d.fault_cnt_misalignment > 32767 ? 32767 : d.fault_cnt_misalignment);
-        fft_bar_data[2] = (lv_coord_t)(d.fault_cnt_cavitation > 32767 ? 32767 : d.fault_cnt_cavitation);
-        fft_bar_data[3] = (lv_coord_t)(d.fault_cnt_bearing > 32767 ? 32767 : d.fault_cnt_bearing);
-        fft_bar_data[4] = (lv_coord_t)(d.alarm_cnt_vib > 32767 ? 32767 : d.alarm_cnt_vib);
-        fft_bar_data[5] = (lv_coord_t)(d.alarm_cnt_temp > 32767 ? 32767 : d.alarm_cnt_temp);
-
-        /* Y 轴自适应 */
-        lv_coord_t fft_max = 0;
-        for (int i = 0; i < 6; i++) {
-            if (fft_bar_data[i] > fft_max) fft_max = fft_bar_data[i];
+        lv_coord_t fft_max = 1;
+        for (int i = 0; i < FFT_DISPLAY_BINS; i++) {
+            lv_coord_t v = (lv_coord_t)d.fft_spectrum[i];
+            fft_bar_data[i] = v;
+            if (v > fft_max) fft_max = v;
         }
-        if (fft_max > fft_y_max * 8 / 10) {
-            fft_y_max = fft_max * 2;
-            if (fft_y_max < 10) fft_y_max = 10;
-            if (fft_y_max > 32767) fft_y_max = 32767;
+
+        /* Y 轴自适应：放大 80% 立即响应，缩小 10% 才响应（宽滞后防抖） */
+        if (fft_max > fft_y_max * 8 / 10 || fft_max < fft_y_max / 10) {
+            fft_y_max = fft_max * 5 / 4;
+            if (fft_y_max < 50) fft_y_max = 50;
             lv_chart_set_range(g_chart_fft, LV_CHART_AXIS_PRIMARY_Y, 0, fft_y_max);
         }
         lv_chart_refresh(g_chart_fft);
 
-        /* 更新柱顶数值标签位置 */
-        lv_obj_t *fft_parent = lv_obj_get_parent(g_chart_fft);
-        lv_coord_t chart_x = lv_obj_get_x(g_chart_fft);
-        lv_coord_t chart_y = lv_obj_get_y(g_chart_fft);
-        lv_coord_t chart_w = lv_obj_get_width(g_chart_fft);
-        lv_coord_t chart_h = lv_obj_get_height(g_chart_fft);
-        /* 推算绘图区（扣除刻度标签预留空间，约 30px 左侧 + 25px 底部） */
-        lv_coord_t plot_x = chart_x + 30;
-        lv_coord_t plot_w = chart_w - 38;
-        lv_coord_t plot_y = chart_y + 5;
-        lv_coord_t plot_h = chart_h - 30;
-
-        for (int i = 0; i < 6; i++) {
-            lv_coord_t val = fft_bar_data[i];
-            if (val <= 0 || fft_y_max <= 0) {
-                lv_obj_add_flag(fft_bar_labels[i], LV_OBJ_FLAG_HIDDEN);
-                continue;
-            }
-
-            char buf[8];
-            lv_snprintf(buf, sizeof(buf), "%d", (int)val);
-
-            lv_label_set_text(fft_bar_labels[i], buf);
-            lv_obj_clear_flag(fft_bar_labels[i], LV_OBJ_FLAG_HIDDEN);
-
-            /* 计算柱子顶部位置 */
-            lv_coord_t bar_w = plot_w / 6 - 8;
-            lv_coord_t bar_x = plot_x + i * (plot_w / 6) + (plot_w / 6 - bar_w) / 2;
-            /* 反向 Y：柱子越高 → 顶部越靠上（小 y） */
-            lv_coord_t bar_h = (lv_coord_t)((int32_t)val * plot_h / fft_y_max);
-            lv_coord_t bar_top_y = plot_y + plot_h - bar_h;
-
-            /* 标签放置在柱子顶部上方 */
-            lv_obj_set_pos(fft_bar_labels[i], bar_x - chart_x, bar_top_y - chart_y - 16);
+        /* 诊断信息 */
+        if (g_fft_rpm_info) {
+            const char *fault_names[] = {"正常", "不平衡", "不对中", "汽蚀", "", "轴承故障"};
+            const char *fn = (d.fft_last_fault <= 5) ? fault_names[d.fft_last_fault] : "?";
+            char buf[48];
+            if (d.fft_last_rpm > 0.1f)
+                rt_snprintf(buf, sizeof(buf), "转速: %.0f RPM  诊断: %s",
+                            (double)d.fft_last_rpm, fn);
+            else
+                rt_snprintf(buf, sizeof(buf), "转速: -- RPM  诊断: %s", fn);
+            lv_label_set_text(g_fft_rpm_info, buf);
         }
     }
 

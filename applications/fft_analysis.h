@@ -131,6 +131,20 @@ const char *fft_fault_name(pump_fault_type_t fault);
  */
 void fft_analysis_update_rpm_range(float rpm_1x_min_hz, float rpm_1x_max_hz);
 
+/* ── 频谱数据读取（LCD/SPI 线程安全读取最近一次 FFT 结果） ── */
+
+/** @brief 获取最近一次 FFT 合成频谱（只读，256 bins，0~200Hz @ 0.78Hz/bin） */
+const float32_t *fft_get_spectrum(void);
+
+/** @brief 获取最近一次估算转速 RPM */
+float fft_get_last_rpm(void);
+
+/** @brief 获取最近一次故障诊断结果 */
+pump_fault_type_t fft_get_last_fault(void);
+
+/** @brief 获取频谱 bin 总数 (= FFT_SIZE/2) */
+uint32_t fft_get_spectrum_bins(void);
+
 #ifdef __cplusplus
 }
 #endif

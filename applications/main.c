@@ -51,7 +51,6 @@
 #define VIB_THREAD_PRIORITY      8        /* 高优先级 — 50Hz 振动采样，确保抓取峰值 */
 #define VIB_THREAD_TICK          20
 #define VIB_SAMPLE_PERIOD_MS     20       /* 50Hz = 20ms */
-#define FFT_INTERVAL_CYCLES  500   /* 500×20ms=10s，降低频率避免模型未适配时误报过快 */
 
 #define INA_THREAD_STACK_SIZE    2048
 #define INA_THREAD_PRIORITY      9        /* 中高优先级 — 电参数+空转重试循环 */
@@ -133,6 +132,12 @@ static struct
     uint16_t fft_rpm_1x_min_hz;       /* FFT 1X基频搜索下限 (×10, Hz) */
     uint16_t fft_rpm_1x_max_hz;       /* FFT 1X基频搜索上限 (×10, Hz) */
     uint8_t  fft_config_modified;     /* 1=FFT配置已被用户修改 */
+
+    /* ── FFT 实时频谱（vib_mon 写入，LCD 只读，下采样 256→120 bins） ── */
+    uint16_t fft_spectrum[FFT_DISPLAY_BINS];
+    float    fft_last_rpm;
+    uint8_t  fft_last_fault;
+    uint8_t  fft_spectrum_fresh;      /* 1=有新的频谱数据 */
 } g_sensor;
 
 /* INA219 设备句柄（仅 ina219_mon 线程访问，无需锁） */
@@ -576,6 +581,16 @@ static void lcd_display_update(void)
     disp.fft_rpm_1x_min_hz  = g_sensor.fft_rpm_1x_min_hz;
     disp.fft_rpm_1x_max_hz  = g_sensor.fft_rpm_1x_max_hz;
     disp.fft_config_modified = g_sensor.fft_config_modified;
+
+    /* FFT 实时频谱 */
+    disp.fft_last_fault = g_sensor.fft_last_fault;
+    disp.fft_last_rpm   = g_sensor.fft_last_rpm;
+    /* ponytail: 无条件复制频谱数据。之前用 fft_spectrum_fresh 标志
+     * 做条件复制，但 lcd_display_update() 被多个线程调用，非 vib_mon
+     * 线程走 else 分支设 fresh=0 会覆盖刚写入的 fresh=1，导致图表卡住。 */
+    for (int i = 0; i < FFT_DISPLAY_BINS; i++)
+        disp.fft_spectrum[i] = g_sensor.fft_spectrum[i];
+    disp.fft_spectrum_fresh = 1;
     rt_mutex_release(&g_sensor_mutex);
 
     /* 运行时间：sys tick 从 0 开始，除以 1000 即为秒数 */
@@ -584,12 +599,12 @@ static void lcd_display_update(void)
     pump_display_update(&disp);
 }
 
-/* ==================== 振动监测线程（含 FFT 频谱分析） ==================== */
+/* ==================== 振动监测线程（含 FFT 连续频谱分析） ==================== */
 /*
- * 双模式运行：
- *   正常模式   — 50Hz 采样，阈值比较 + 实时报警，每 200ms SPI+LCD
- *   FFT 采集模式 — 每 ~10s 触发一次，400Hz 采样 512 点 (1.28s)，
- *                 执行 FFT → 频谱分析 → 故障诊断 → 更新 fault_type
+ * 连续运行模式：
+ *   正常模式 — 50Hz 采样，阈值比较 + 实时报警，每 200ms SPI+LCD
+ *   FFT 采集模式 — 400Hz 采样 512 点 (1.28s)，完成后立即重启下一轮
+ *                 （不再有 10s 间隔，频谱实时更新到 LCD）
  *
  * 看门狗保护：
  *   - 每次循环开始喂狗，FFT 分析前后额外喂狗
@@ -605,9 +620,9 @@ static void vib_monitor_thread_entry(void *parameter)
     int fail_count = 0;
     int log_tick  = 0;
     int spi_tick  = 0;        /* SPI+LCD 周期计数器 */
-    int fft_tick  = 0;        /* FFT 分析周期计数器 */
+    int alarm_retry_tick = 0;  /* 报警恢复重试计数器（独立于 FFT 状态） */
 
-    /* ── FFT 数据采集缓冲区（静态分配，~3KB） ── */
+    /* ── FFT 数据采集缓冲区（静态分配，~6KB） ── */
     static float32_t fft_buf_x[FFT_SIZE];
     static float32_t fft_buf_y[FFT_SIZE];
     static float32_t fft_buf_z[FFT_SIZE];
@@ -737,6 +752,33 @@ static void vib_monitor_thread_entry(void *parameter)
 
                     feed_dog();  /* FFT 计算后喂狗 */
 
+                    /* ── 下采样频谱 → g_sensor（120 bins，适配 LCD 240px 宽度） ── */
+                    {
+                        const float32_t *src = fft_get_spectrum();
+                        uint32_t src_bins = fft_get_spectrum_bins();  /* 256 */
+
+                        rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+                        for (int i = 0; i < FFT_DISPLAY_BINS; i++) {
+                            /* 线性映射：display_bin → 源 bin 范围，取区间最大值 */
+                            float idx_f = (float)i * (float)src_bins / (float)FFT_DISPLAY_BINS;
+                            int   idx0  = (int)idx_f;
+                            int   idx1  = idx0 + 1;
+                            if (idx1 >= (int)src_bins) idx1 = (int)src_bins - 1;
+
+                            float v0 = src[idx0];
+                            float v1 = src[idx1];
+                            float frac = idx_f - (float)idx0;
+                            float val  = v0 + (v1 - v0) * frac;   /* 线性插值 */
+                            if (val > 65535.0f) val = 65535.0f;
+
+                            g_sensor.fft_spectrum[i] = (uint16_t)val;
+                        }
+                        g_sensor.fft_last_rpm   = rpm;
+                        g_sensor.fft_last_fault = (uint8_t)fault;
+                        g_sensor.fft_spectrum_fresh = 1;
+                        rt_mutex_release(&g_sensor_mutex);
+                    }
+
                     rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
                     g_sensor.fault_type = (uint8_t)fault;
                     g_sensor.fft_rpm    = rpm;
@@ -764,6 +806,10 @@ static void vib_monitor_thread_entry(void *parameter)
                     spi_communicate();
                     lcd_display_update();
                     spi_tick = 0;  /* 重置计数器 */
+
+                    /* 立即重启下一轮 FFT 采集（连续模式） */
+                    fft_collecting = 1;
+                    fft_idx = 0;
                 }
             }
 
@@ -776,41 +822,41 @@ static void vib_monitor_thread_entry(void *parameter)
             }
 
             /* 每 ~200ms 做一次 SPI 通信 + LCD 更新。
-             * 关键修复：FFT 采集期间跳过 SPI+LCD，避免 400Hz 采样率下每 50ms
-             * 就触发一次 SPI 传输导致互斥锁风暴和看门狗超时。 */
+             * 关键修复：FFT 采集期间跳过 SPI+LCD，避免 400Hz 采样率下
+             * SPI 风暴和互斥锁争用。但报警恢复重试继续运行。 */
             if (!fft_collecting) {
                 if (++spi_tick >= VIB_SPI_LCD_INTERVAL) {
                     spi_tick = 0;
                     spi_communicate();
                     lcd_display_update();
+                }
+            }
 
-                    /* 电平触发重试：vib_recovered 是边沿触发（仅一次），
-                     * 若 ALARM_MIN_HOLD_TICKS 未到导致 try_clear_alarm 失败，
-                     * 此路径每 200ms 重试一次，防止报警永久卡死。
-                     * 条件：振动不超标 + 报警活跃 + vib_alarm 已被清除
-                     * （PCB/end 分支原有此逻辑，final-picture 误删）*/
-                    if (!over_threshold) {
-                        int active, vib_ok;
-                        rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
-                        active = g_sensor.alarm_active;
-                        vib_ok = !g_sensor.vib_alarm;
-                        rt_mutex_release(&g_sensor_mutex);
-                        if (active && vib_ok) {
-                            try_clear_alarm();
-                        }
+            /* 报警恢复电平重试：独立于 FFT 采集状态，持续运行。
+             * vib_recovered 是边沿触发（仅一次），若 ALARM_MIN_HOLD_TICKS
+             * 未到导致 try_clear_alarm 失败，此路径确保后续重试不会因
+             * 连续 FFT 模式（fft_collecting 始终为 1）而被跳过。
+             * 条件：振动不超标 + 报警活跃 + vib_alarm 已被清除 */
+            if (++alarm_retry_tick >= VIB_SPI_LCD_INTERVAL) {
+                alarm_retry_tick = 0;
+                if (!over_threshold) {
+                    int active, vib_ok;
+                    rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+                    active = g_sensor.alarm_active;
+                    vib_ok = !g_sensor.vib_alarm;
+                    rt_mutex_release(&g_sensor_mutex);
+                    if (active && vib_ok) {
+                        try_clear_alarm();
                     }
                 }
             }
 
-            /* ── FFT 分析间隔检查（正常模式下计数） ── */
+            /* ── FFT 采集：首次启动 + 上一轮完成后自动重启 ── */
             if (!fft_collecting) {
-                if (++fft_tick >= FFT_INTERVAL_CYCLES) {
-                    fft_tick = 0;
-                    fft_collecting = 1;
-                    fft_idx = 0;
-                    LOG_I("[FFT] Starting %dHz burst collection (%d samples, %.2fs)...",
-                          (int)SAMPLE_RATE_HZ, FFT_SIZE, (double)FFT_COLLECT_MS / 1000.0);
-                }
+                fft_collecting = 1;
+                fft_idx = 0;
+                LOG_I("[FFT] Starting %dHz burst collection (%d samples, %.2fs)...",
+                      (int)SAMPLE_RATE_HZ, FFT_SIZE, (double)FFT_COLLECT_MS / 1000.0);
             }
         }
         else
