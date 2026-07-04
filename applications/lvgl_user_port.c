@@ -234,7 +234,24 @@ static lv_obj_t *g_chart_fft;
 static lv_chart_series_t *g_ser_fft;
 static lv_coord_t fft_bar_data[FFT_DISPLAY_BINS];
 static lv_coord_t fft_y_max = 100;
-static lv_obj_t *g_fft_rpm_info;    /* 诊断信息标签 */
+static lv_obj_t *g_fft_rpm_prefix; /* "转速" */
+static lv_obj_t *g_fft_rpm_colon;  /* ":" */
+static lv_obj_t *g_fft_rpm_val;    /* "1234 RPM" */
+static lv_obj_t *g_fft_diag_prefix; /* "诊断" */
+static lv_obj_t *g_fft_diag_colon;  /* ":" */
+static lv_obj_t *g_fft_diag_val;   /* "正常" */
+
+/* Tab 按钮绘制回调 — 仅覆盖 FFT 按钮 (index 3) 字体为英文
+ * ponytail: LV_PART_ITEMS 优先级最高，子 label 字体无效。
+ * DRAW_PART_BEGIN 在绘制前直接修改 label_dsc->font 是唯一的 per-button 方案。 */
+static void tab_btns_draw_cb(lv_event_t *e)
+{
+    lv_obj_draw_part_dsc_t *dsc = lv_event_get_draw_part_dsc(e);
+    if (dsc->part != LV_PART_ITEMS || dsc->id != 3) return;
+    if (dsc->label_dsc) {
+        dsc->label_dsc->font = &lv_font_montserrat_14;
+    }
+}
 
 /* 频谱 X 轴刻度标签 — 频率 Hz */
 static void chart_fft_draw_cb(lv_event_t *e)
@@ -550,7 +567,6 @@ static void create_tab_vib(void)
     lv_chart_set_point_count(g_chart_vib, CHART_POINT_CNT);
     lv_chart_set_range(g_chart_vib, LV_CHART_AXIS_PRIMARY_Y, -4000, 4000);
     lv_chart_set_update_mode(g_chart_vib, LV_CHART_UPDATE_MODE_SHIFT);
-    lv_chart_set_div_line_count(g_chart_vib, 5, 10);
     lv_chart_set_axis_tick(g_chart_vib, LV_CHART_AXIS_PRIMARY_Y, 4, 2, 5, 2, true, 55);
     lv_obj_set_style_text_color(g_chart_vib, lv_color_hex(0xCCCCCC), LV_PART_TICKS);
 
@@ -637,23 +653,29 @@ static void create_tab_fft(void)
 {
     lv_obj_t *p = lv_tabview_add_tab(g_tabview, "FFT");
 
-    /* 标题 */
-    lv_obj_t *title = lv_label_create(p);
-    lv_label_set_text(title, "FFT 实时频谱");
-    lv_obj_set_style_text_font(title, &my_font_chinese_16, 0);
-    lv_obj_set_style_text_color(title, lv_color_hex(0xFFFF00), 0);
-    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 4);
+    /* 标题：FFT (英文字体) + 实时频谱 (中文字体) */
+    {
+        lv_obj_t *t1 = lv_label_create(p);
+        lv_label_set_text(t1, "FFT ");
+        lv_obj_set_style_text_font(t1, &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_color(t1, lv_color_hex(0xFFFF00), 0);
+        lv_obj_align(t1, LV_ALIGN_TOP_MID, -30, 4);
+        lv_obj_t *t2 = lv_label_create(p);
+        lv_label_set_text(t2, "实时频谱");
+        lv_obj_set_style_text_font(t2, &my_font_chinese_16, 0);
+        lv_obj_set_style_text_color(t2, lv_color_hex(0xFFFF00), 0);
+        lv_obj_align_to(t2, t1, LV_ALIGN_OUT_RIGHT_MID, 0, 0);
+    }
 
-    /* 频谱柱状图 */
+    /* 频谱柱状图 — draw_size=50 参照温电图电流轴，容纳 4 位刻度数字 */
     g_chart_fft = lv_chart_create(p);
-    lv_obj_set_size(g_chart_fft, 200, 155);
-    lv_obj_align(g_chart_fft, LV_ALIGN_TOP_LEFT, 25, 24);
+    lv_obj_set_size(g_chart_fft, 187, 155);
+    lv_obj_align(g_chart_fft, LV_ALIGN_TOP_LEFT, 50, 24);
     lv_chart_set_type(g_chart_fft, LV_CHART_TYPE_BAR);
     lv_chart_set_point_count(g_chart_fft, FFT_DISPLAY_BINS);
     lv_chart_set_range(g_chart_fft, LV_CHART_AXIS_PRIMARY_Y, 0, fft_y_max);
     lv_chart_set_range(g_chart_fft, LV_CHART_AXIS_PRIMARY_X, 0, FFT_DISPLAY_BINS);
-    lv_chart_set_div_line_count(g_chart_fft, 3, 4);
-    lv_chart_set_axis_tick(g_chart_fft, LV_CHART_AXIS_PRIMARY_Y, 4, 2, 5, 2, true, 30);
+    lv_chart_set_axis_tick(g_chart_fft, LV_CHART_AXIS_PRIMARY_Y, 4, 2, 5, 2, true, 50);
     lv_chart_set_axis_tick(g_chart_fft, LV_CHART_AXIS_PRIMARY_X, 0, 0, FFT_DISPLAY_BINS, 10, true, 22);
     lv_obj_set_style_text_color(g_chart_fft, lv_color_hex(0xCCCCCC), LV_PART_TICKS);
     lv_obj_set_style_text_font(g_chart_fft, &lv_font_montserrat_14, LV_PART_TICKS);
@@ -665,12 +687,45 @@ static void create_tab_fft(void)
 
     /* 频率标尺由 chart_fft_draw_cb 在 chart tick 上绘制，无需手动 label */
 
-    /* 诊断信息 */
-    g_fft_rpm_info = lv_label_create(p);
-    lv_label_set_text(g_fft_rpm_info, "转速: -- RPM  诊断: --");
-    lv_obj_set_style_text_font(g_fft_rpm_info, &my_font_chinese_16, 0);
-    lv_obj_set_style_text_color(g_fft_rpm_info, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_align(g_fft_rpm_info, LV_ALIGN_TOP_MID, 0, 205);
+    /* 诊断信息 — 同行布局，冒号单独用英文字体
+     * 左边: 转速 : 1234 RPM    右边: 诊断 : 正常 */
+    /* ── 左侧组：左对齐 ── */
+    g_fft_rpm_prefix = lv_label_create(p);
+    lv_label_set_text(g_fft_rpm_prefix, "转速");
+    lv_obj_set_style_text_font(g_fft_rpm_prefix, &my_font_chinese_16, 0);
+    lv_obj_set_style_text_color(g_fft_rpm_prefix, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_align(g_fft_rpm_prefix, LV_ALIGN_TOP_LEFT, 5, 210);
+
+    g_fft_rpm_colon = lv_label_create(p);
+    lv_label_set_text(g_fft_rpm_colon, ":");
+    lv_obj_set_style_text_font(g_fft_rpm_colon, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(g_fft_rpm_colon, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_align_to(g_fft_rpm_colon, g_fft_rpm_prefix, LV_ALIGN_OUT_RIGHT_MID, 2, 0);
+
+    g_fft_rpm_val = lv_label_create(p);
+    lv_label_set_text(g_fft_rpm_val, "-- RPM");
+    lv_obj_set_style_text_font(g_fft_rpm_val, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(g_fft_rpm_val, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_align_to(g_fft_rpm_val, g_fft_rpm_colon, LV_ALIGN_OUT_RIGHT_MID, 2, 0);
+
+    /* ── 右侧组：右对齐，从最右往左链 ── */
+    g_fft_diag_val = lv_label_create(p);
+    lv_label_set_text(g_fft_diag_val, "--");
+    lv_obj_set_style_text_font(g_fft_diag_val, &my_font_chinese_16, 0);
+    lv_obj_set_style_text_color(g_fft_diag_val, lv_color_hex(0xFFFF00), 0);
+    lv_obj_align(g_fft_diag_val, LV_ALIGN_TOP_RIGHT, 11, 210);
+
+    g_fft_diag_colon = lv_label_create(p);
+    lv_label_set_text(g_fft_diag_colon, ":");
+    lv_obj_set_style_text_font(g_fft_diag_colon, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(g_fft_diag_colon, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_align(g_fft_diag_colon, LV_ALIGN_TOP_RIGHT, -37, 210);
+
+    g_fft_diag_prefix = lv_label_create(p);
+    lv_label_set_text(g_fft_diag_prefix, "诊断");
+    lv_obj_set_style_text_font(g_fft_diag_prefix, &my_font_chinese_16, 0);
+    lv_obj_set_style_text_color(g_fft_diag_prefix, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_align_to(g_fft_diag_prefix, g_fft_diag_colon, LV_ALIGN_OUT_LEFT_MID, 0, 0);
 }
 
 /****************************
@@ -769,23 +824,30 @@ static void display_refresh(void)
         }
         lv_chart_refresh(g_chart_fft);
 
-        /* 诊断信息 */
-        if (g_fft_rpm_info) {
+        /* 诊断信息 — 分别更新中/英文标签 */
+        {
             const char *fault_names[] = {"正常", "不平衡", "不对中", "汽蚀", "", "轴承故障"};
             const char *fn = (d.fft_last_fault <= 5) ? fault_names[d.fft_last_fault] : "?";
-            char buf[48];
-            if (d.fft_last_rpm > 0.1f)
-                rt_snprintf(buf, sizeof(buf), "转速: %.0f RPM  诊断: %s",
-                            (double)d.fft_last_rpm, fn);
-            else
-                rt_snprintf(buf, sizeof(buf), "转速: -- RPM  诊断: %s", fn);
-            lv_label_set_text(g_fft_rpm_info, buf);
+            char buf[16];
+            if (g_fft_rpm_val) {
+                if (d.fft_last_rpm > 0.1f) {
+                    int rpm_int = (int)(d.fft_last_rpm + 0.5f);
+                    rt_snprintf(buf, sizeof(buf), "%d RPM", rpm_int);
+                } else
+                    rt_snprintf(buf, sizeof(buf), "-- RPM");
+                lv_label_set_text(g_fft_rpm_val, buf);
+            }
+            if (g_fft_diag_val)
+                lv_label_set_text(g_fft_diag_val, fn);
         }
     }
 
-    /* ===== 报警上升沿 → 强制切回 Tab 0 ===== */
+    /* ===== 报警上升沿 → 强制切回 Tab 0，并显式显示启停按钮 ===== */
     if (d.alarm_active && !prev_alarm_active) {
         lv_tabview_set_act(g_tabview, 0, LV_ANIM_ON);
+        /* ponytail: 动画模式下 LV_EVENT_VALUE_CHANGED 延迟触发，显式清隐藏避免按钮消失 */
+        lv_obj_clear_flag(g_btn_start, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(g_btn_stop, LV_OBJ_FLAG_HIDDEN);
     }
     prev_alarm_active = d.alarm_active;
 
@@ -983,10 +1045,10 @@ static void display_refresh(void)
             max_cnt = d.fault_cnt_misalignment; suggestion = "建议检查联轴器对中";
         }
         if (d.fault_cnt_cavitation >= FAULT_MAINTENANCE_THRESHOLD && d.fault_cnt_cavitation > max_cnt) {
-            max_cnt = d.fault_cnt_cavitation; suggestion = "建议检查进口压力/液位";
+            max_cnt = d.fault_cnt_cavitation; suggestion = "建议检查进口压力或液位";
         }
         if (d.fault_cnt_bearing >= FAULT_MAINTENANCE_THRESHOLD && d.fault_cnt_bearing > max_cnt) {
-            max_cnt = d.fault_cnt_bearing; suggestion = "建议维修/更换轴承";
+            max_cnt = d.fault_cnt_bearing; suggestion = "建议维修或更换轴承";
         }
         if (suggestion) {
             lv_label_set_text(maint_label, suggestion);
@@ -1066,10 +1128,13 @@ void lv_user_gui_init(void)
     lv_obj_set_style_bg_color(g_tabview, lv_color_hex(0x222222), LV_PART_MAIN);
     lv_obj_set_style_bg_color(lv_tabview_get_content(g_tabview), lv_color_hex(0x006000), LV_PART_MAIN);
 
-    /* 标签按钮中文字体 */
-    lv_obj_t *tab_btns = lv_tabview_get_tab_btns(g_tabview);
-    lv_obj_set_style_text_font(tab_btns, &my_font_chinese_16, LV_PART_ITEMS);
-    lv_obj_set_style_bg_color(tab_btns, lv_color_hex(0x1A1A1A), LV_PART_MAIN);
+    /* 标签按钮：LV_PART_ITEMS 设置全局中文，再单独覆盖 FFT 按钮为英文
+     * ponytail: btnmatrix 通过 LV_PART_ITEMS 渲染文字，不能用子 label 的 LV_PART_MAIN */
+    {
+        lv_obj_t *tab_btns = lv_tabview_get_tab_btns(g_tabview);
+        lv_obj_set_style_text_font(tab_btns, &my_font_chinese_16, LV_PART_ITEMS);
+        lv_obj_set_style_bg_color(tab_btns, lv_color_hex(0x1A1A1A), LV_PART_MAIN);
+    }
 
     /* ---- 创建各标签页 ---- */
 
@@ -1088,22 +1153,11 @@ void lv_user_gui_init(void)
     /* Tab 3: FFT */
     create_tab_fft();
 
-    /* FFT 标签按钮使用英文字体（其余标签用中文字体） */
+    /* FFT tab button font: LV_PART_ITEMS overrides child label fonts.
+     * Use DRAW_PART_BEGIN callback to modify font at draw time. */
     {
         lv_obj_t *btns = lv_tabview_get_tab_btns(g_tabview);
-        uint32_t cnt = lv_obj_get_child_cnt(btns);
-        for (uint32_t i = 0; i < cnt; i++) {
-            lv_obj_t *btn = lv_obj_get_child(btns, i);
-            if (btn) {
-                lv_obj_t *label = lv_obj_get_child(btn, 0);
-                if (label) {
-                    const char *text = lv_label_get_text(label);
-                    if (text && rt_strcmp(text, "FFT") == 0) {
-                        lv_obj_set_style_text_font(label, &lv_font_montserrat_14, 0);
-                    }
-                }
-            }
-        }
+        lv_obj_add_event_cb(btns, tab_btns_draw_cb, LV_EVENT_DRAW_PART_BEGIN, NULL);
     }
 
     /* ---- 启停按钮（屏幕级，紧贴 tab 按钮栏下方靠边，仅状态页可见） ---- */

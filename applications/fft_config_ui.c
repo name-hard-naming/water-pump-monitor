@@ -23,9 +23,9 @@ LV_FONT_DECLARE(my_font_chinese_16);
 
 /* ==================== 频谱参数 ==================== */
 #define SPECTRUM_BARS   80
-#define CHART_W         220
+#define CHART_W         195
 #define CHART_H         145
-#define CHART_X         10
+#define CHART_X         45
 #define CHART_Y         26
 
 /* ==================== 静态变量 ==================== */
@@ -40,8 +40,12 @@ static lv_obj_t *g_spec_chart = NULL;
 static lv_chart_series_t *g_spec_ser = NULL;
 static lv_coord_t g_spec_data[SPECTRUM_BARS];
 static lv_coord_t g_spec_y_max = 100;
-static lv_obj_t *g_spec_rpm_label = NULL;
-static lv_obj_t *g_spec_fault_label = NULL;
+static lv_obj_t *g_spec_rpm_prefix = NULL; /* "估算转速" */
+static lv_obj_t *g_spec_rpm_colon  = NULL; /* ":" */
+static lv_obj_t *g_spec_rpm_val    = NULL; /* "1234 RPM" */
+static lv_obj_t *g_spec_diag_prefix = NULL; /* "诊断结果" */
+static lv_obj_t *g_spec_diag_colon = NULL; /* ":" */
+static lv_obj_t *g_spec_diag_val   = NULL; /* "正常" */
 static lv_timer_t *g_spec_timer = NULL;
 
 /* 配置模式 */
@@ -101,22 +105,21 @@ static void spec_refresh_cb(lv_timer_t *t)
     }
     lv_chart_refresh(g_spec_chart);
 
-    /* 更新诊断信息 */
-    if (g_spec_rpm_label) {
-        char buf[32];
-        if (d.fft_last_rpm > 0.1f)
-            rt_snprintf(buf, sizeof(buf), "估算转速: %.0f RPM", (double)d.fft_last_rpm);
-        else
-            rt_snprintf(buf, sizeof(buf), "估算转速: --");
-        lv_label_set_text(g_spec_rpm_label, buf);
+    /* 更新诊断信息 — 分别更新中/英文标签 */
+    if (g_spec_rpm_val) {
+        char buf[16];
+        if (d.fft_last_rpm > 0.1f) {
+            int rpm_int = (int)(d.fft_last_rpm + 0.5f);
+            rt_snprintf(buf, sizeof(buf), "%d RPM", rpm_int);
+        } else
+            rt_snprintf(buf, sizeof(buf), "-- RPM");
+        lv_label_set_text(g_spec_rpm_val, buf);
     }
 
-    if (g_spec_fault_label) {
+    if (g_spec_diag_val) {
         const char *fault_names[] = {"正常", "不平衡", "不对中", "汽蚀", "", "轴承故障"};
         const char *name = (d.fft_last_fault <= 5) ? fault_names[d.fft_last_fault] : "未知";
-        char buf[32];
-        rt_snprintf(buf, sizeof(buf), "诊断结果: %s", name);
-        lv_label_set_text(g_spec_fault_label, buf);
+        lv_label_set_text(g_spec_diag_val, name);
     }
 }
 
@@ -297,13 +300,18 @@ void fft_config_ui_create(lv_obj_t *parent)
     lv_obj_set_style_pad_all(g_spectrum_panel, 0, LV_PART_MAIN);
     lv_obj_clear_flag(g_spectrum_panel, LV_OBJ_FLAG_SCROLLABLE);
 
-    /* 标题 + 按钮 */
+    /* 标题 + 按钮 — FFT (英文字体) + 实时频谱 (中文字体) */
     {
-        lv_obj_t *t = lv_label_create(g_spectrum_panel);
-        lv_label_set_text(t, "FFT 实时频谱");
-        lv_obj_set_style_text_font(t, &my_font_chinese_16, 0);
-        lv_obj_set_style_text_color(t, lv_color_hex(0xFFFFFF), 0);
-        lv_obj_align(t, LV_ALIGN_TOP_MID, 0, 5);
+        lv_obj_t *t1 = lv_label_create(g_spectrum_panel);
+        lv_label_set_text(t1, "FFT ");
+        lv_obj_set_style_text_font(t1, &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_color(t1, lv_color_hex(0xFFFFFF), 0);
+        lv_obj_align(t1, LV_ALIGN_TOP_MID, -30, 5);
+        lv_obj_t *t2 = lv_label_create(g_spectrum_panel);
+        lv_label_set_text(t2, "实时频谱");
+        lv_obj_set_style_text_font(t2, &my_font_chinese_16, 0);
+        lv_obj_set_style_text_color(t2, lv_color_hex(0xFFFFFF), 0);
+        lv_obj_align_to(t2, t1, LV_ALIGN_OUT_RIGHT_MID, 0, 0);
     }
     /* 配置按钮 */
     {
@@ -341,7 +349,7 @@ void fft_config_ui_create(lv_obj_t *parent)
     lv_chart_set_range(g_spec_chart, LV_CHART_AXIS_PRIMARY_Y, 0, g_spec_y_max);
     lv_chart_set_range(g_spec_chart, LV_CHART_AXIS_PRIMARY_X, 0, SPECTRUM_BARS);
     lv_chart_set_div_line_count(g_spec_chart, 3, 4);
-    lv_chart_set_axis_tick(g_spec_chart, LV_CHART_AXIS_PRIMARY_Y, 4, 2, 5, 2, true, 35);
+    lv_chart_set_axis_tick(g_spec_chart, LV_CHART_AXIS_PRIMARY_Y, 4, 2, 5, 2, true, 50);
     lv_chart_set_axis_tick(g_spec_chart, LV_CHART_AXIS_PRIMARY_X, 0, 0, SPECTRUM_BARS, 10, true, 25);
     lv_obj_set_style_text_color(g_spec_chart, lv_color_hex(0xCCCCCC), LV_PART_TICKS);
     lv_obj_set_style_text_font(g_spec_chart, &lv_font_montserrat_14, LV_PART_TICKS);
@@ -353,18 +361,47 @@ void fft_config_ui_create(lv_obj_t *parent)
 
     /* 频率标尺由 spec_chart_draw_cb 在 chart tick 上绘制，无需手动 label */
 
-    /* 诊断信息 */
-    g_spec_rpm_label = lv_label_create(g_spectrum_panel);
-    lv_label_set_text(g_spec_rpm_label, "估算转速: --");
-    lv_obj_set_style_text_font(g_spec_rpm_label, &my_font_chinese_16, 0);
-    lv_obj_set_style_text_color(g_spec_rpm_label, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_pos(g_spec_rpm_label, 10, CHART_Y + CHART_H + 24);
+    /* 诊断信息 — 同行布局，冒号单独用英文字体。靠近底部栏
+     * 左边: 估算转速 : 1234 RPM    右边: 诊断结果 : 正常 */
+    int info_y = CHART_Y + CHART_H + 78;
 
-    g_spec_fault_label = lv_label_create(g_spectrum_panel);
-    lv_label_set_text(g_spec_fault_label, "诊断结果: --");
-    lv_obj_set_style_text_font(g_spec_fault_label, &my_font_chinese_16, 0);
-    lv_obj_set_style_text_color(g_spec_fault_label, lv_color_hex(0xFFFF00), 0);
-    lv_obj_set_pos(g_spec_fault_label, 10, CHART_Y + CHART_H + 46);
+    /* ── 左侧组：左对齐 ── */
+    g_spec_rpm_prefix = lv_label_create(g_spectrum_panel);
+    lv_label_set_text(g_spec_rpm_prefix, "估算转速");
+    lv_obj_set_style_text_font(g_spec_rpm_prefix, &my_font_chinese_16, 0);
+    lv_obj_set_style_text_color(g_spec_rpm_prefix, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_pos(g_spec_rpm_prefix, 5, info_y);
+
+    g_spec_rpm_colon = lv_label_create(g_spectrum_panel);
+    lv_label_set_text(g_spec_rpm_colon, ":");
+    lv_obj_set_style_text_font(g_spec_rpm_colon, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(g_spec_rpm_colon, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_align_to(g_spec_rpm_colon, g_spec_rpm_prefix, LV_ALIGN_OUT_RIGHT_MID, 2, 0);
+
+    g_spec_rpm_val = lv_label_create(g_spectrum_panel);
+    lv_label_set_text(g_spec_rpm_val, "-- RPM");
+    lv_obj_set_style_text_font(g_spec_rpm_val, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(g_spec_rpm_val, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_align_to(g_spec_rpm_val, g_spec_rpm_colon, LV_ALIGN_OUT_RIGHT_MID, 2, 0);
+
+    /* ── 右侧组：右对齐，从最右往左链 ── */
+    g_spec_diag_val = lv_label_create(g_spectrum_panel);
+    lv_label_set_text(g_spec_diag_val, "--");
+    lv_obj_set_style_text_font(g_spec_diag_val, &my_font_chinese_16, 0);
+    lv_obj_set_style_text_color(g_spec_diag_val, lv_color_hex(0xFFFF00), 0);
+    lv_obj_align(g_spec_diag_val, LV_ALIGN_TOP_RIGHT, -5, info_y);
+
+    g_spec_diag_colon = lv_label_create(g_spectrum_panel);
+    lv_label_set_text(g_spec_diag_colon, ":");
+    lv_obj_set_style_text_font(g_spec_diag_colon, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(g_spec_diag_colon, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_align_to(g_spec_diag_colon, g_spec_diag_val, LV_ALIGN_OUT_LEFT_MID, -4, 0);
+
+    g_spec_diag_prefix = lv_label_create(g_spectrum_panel);
+    lv_label_set_text(g_spec_diag_prefix, "诊断结果");
+    lv_obj_set_style_text_font(g_spec_diag_prefix, &my_font_chinese_16, 0);
+    lv_obj_set_style_text_color(g_spec_diag_prefix, lv_color_hex(0xFFFF00), 0);
+    lv_obj_align_to(g_spec_diag_prefix, g_spec_diag_colon, LV_ALIGN_OUT_LEFT_MID, 0, 0);
 
     /* ══════════════════════════════════════════
      *  配置面板（初始隐藏）
@@ -378,13 +415,23 @@ void fft_config_ui_create(lv_obj_t *parent)
     lv_obj_clear_flag(g_config_panel, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(g_config_panel, LV_OBJ_FLAG_HIDDEN);
 
-    /* 标题 */
+    /* 标题 — "修改" + "FFT" + "配置" 分用中英文字体 */
     {
-        lv_obj_t *t = lv_label_create(g_config_panel);
-        lv_label_set_text(t, "修改FFT配置");
-        lv_obj_set_style_text_font(t, &my_font_chinese_16, 0);
-        lv_obj_set_style_text_color(t, lv_color_hex(0xFFFFFF), 0);
-        lv_obj_align(t, LV_ALIGN_TOP_MID, 0, 5);
+        lv_obj_t *t1 = lv_label_create(g_config_panel);
+        lv_label_set_text(t1, "修改");
+        lv_obj_set_style_text_font(t1, &my_font_chinese_16, 0);
+        lv_obj_set_style_text_color(t1, lv_color_hex(0xFFFFFF), 0);
+        lv_obj_align(t1, LV_ALIGN_TOP_MID, -38, 5);
+        lv_obj_t *t2 = lv_label_create(g_config_panel);
+        lv_label_set_text(t2, "FFT");
+        lv_obj_set_style_text_font(t2, &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_color(t2, lv_color_hex(0xFFFFFF), 0);
+        lv_obj_align_to(t2, t1, LV_ALIGN_OUT_RIGHT_MID, 0, 0);
+        lv_obj_t *t3 = lv_label_create(g_config_panel);
+        lv_label_set_text(t3, "配置");
+        lv_obj_set_style_text_font(t3, &my_font_chinese_16, 0);
+        lv_obj_set_style_text_color(t3, lv_color_hex(0xFFFFFF), 0);
+        lv_obj_align_to(t3, t2, LV_ALIGN_OUT_RIGHT_MID, 0, 0);
     }
     /* 返回按钮 */
     {
