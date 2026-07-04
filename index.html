@@ -535,6 +535,13 @@
             </div>
         </div>
 
+        <!-- ── FFT 实时频谱 ── -->
+        <div class="card" style="margin-bottom:10px;">
+            <div class="card-header"><i class="fas fa-chart-bar"></i> FFT 实时频谱 <span style="font-weight:400;font-size:0.7rem;margin-left:auto;" id="fftRpmDisplay">RPM: --</span></div>
+            <div class="chart-box" id="fftChart" style="height:220px;"></div>
+            <div style="text-align:center;margin-top:4px;font-size:0.75rem;color:var(--amber);" id="fftDiagDisplay">诊断: --</div>
+        </div>
+
         <!-- ── 故障统计 ── -->
         <div class="card" style="margin-bottom:10px;">
             <div class="card-header"><i class="fas fa-exclamation-triangle"></i> 故障与报警统计</div>
@@ -717,7 +724,7 @@
         let currentThresholds = { vib: 1200000, cur_ma: 200, temp_dc: 270 };
         let currentFFTConfig = { rpm_min: 80, rpm_max: 1200 };
 
-        let statusChart, vibWaveChart, curWaveChart, tempWaveChart;
+        let statusChart, vibWaveChart, curWaveChart, tempWaveChart, fftChart;
         const maxDataPoints = 50;
         const waveData = { x: [], y: [], z: [], temp: [], cur: [] };
 
@@ -877,6 +884,26 @@
                 yAxis: { type: 'value', name: '°C', nameTextStyle: { color: '#64748b', fontSize: 9 }, splitLine: { lineStyle: { color: 'rgba(255,255,255,0.04)' } }, axisLabel: { color: '#64748b', fontSize: 9 } },
                 series: [{ name: '温度', type: 'line', data: [], smooth: true, symbol: 'none', lineStyle: { color: '#f59e0b', width: 1.8 }, areaStyle: { color: 'rgba(245,158,11,0.06)' }, endLabel: { show: true, formatter: '{c}°C', color: '#f59e0b', fontSize: 10, offset: [4,0] } }]
             }));
+
+            /* ── FFT 实时频谱图（120 bin 柱状图，与 LCD 显示一致） ── */
+            fftChart = echarts.init(document.getElementById('fftChart'));
+            fftChart.setOption({
+                tooltip: { trigger: 'axis', backgroundColor: 'rgba(11,18,32,0.95)', borderColor: 'rgba(255,255,255,0.08)', textStyle: { color: '#f1f5f9', fontSize: 11 },
+                    formatter: function(params) { let p = params[0]; return '频率: ' + (p.dataIndex * 200 / 119).toFixed(1) + ' Hz<br/>幅值: ' + p.value; }
+                },
+                grid: { top: 8, right: 16, bottom: 24, left: 44 },
+                xAxis: { type: 'category',
+                    data: Array.from({length: 120}, function(_, i) { return (i % 20 === 0) ? (i * 200 / 119).toFixed(0) + 'Hz' : ''; }),
+                    axisLine: { lineStyle: { color: 'rgba(255,255,255,0.08)' } },
+                    axisLabel: { color: '#64748b', fontSize: 9, interval: 0 },
+                    axisTick: { alignWithLabel: true, show: false }
+                },
+                yAxis: { type: 'value', name: '幅值', nameTextStyle: { color: '#64748b', fontSize: 9 }, splitLine: { lineStyle: { color: 'rgba(255,255,255,0.04)' } }, axisLabel: { color: '#64748b', fontSize: 9 } },
+                series: [{ name: 'FFT频谱', type: 'bar', data: new Array(120).fill(0),
+                    barWidth: '100%', barCategoryGap: 0, barGap: 0,
+                    itemStyle: { color: '#06b6d4' }
+                }]
+            });
         }
 
         function updateCharts(data) {
@@ -965,6 +992,21 @@
             curWaveChart.setOption({ xAxis: { data: timeLabels }, series: [{ data: [...waveData.cur] }] });
             tempWaveChart.setOption({ xAxis: { data: timeLabels }, series: [{ data: [...waveData.temp] }] });
 
+            /* ── FFT 频谱图更新（120 bin 真实频谱数据） ── */
+            let spectrum = data.fft_spectrum;
+            if (spectrum && Array.isArray(spectrum) && spectrum.length === 120) {
+                fftChart.setOption({ series: [{ data: spectrum }] });
+            }
+            /* RPM 显示 */
+            let fftRpm = data.fft_last_rpm ?? 0;
+            document.getElementById('fftRpmDisplay').textContent = fftRpm > 0 ? ('RPM: ' + fftRpm) : 'RPM: --';
+            /* FFT 诊断 */
+            let fType = data.fault_type ?? 0;
+            let fName = FAULT_NAMES[fType] || '正常';
+            let diagEl = document.getElementById('fftDiagDisplay');
+            diagEl.textContent = '诊断: ' + fName;
+            diagEl.style.color = (fType > 0) ? '#ef4444' : '#10b981';
+
             /* ── 停机原因 ── */
             let alarmR = data.alarm_reason ?? 0;
             let faultType = data.fault_type ?? 0;
@@ -1014,18 +1056,17 @@
             document.getElementById('acVib').textContent = data.ac_vib ?? 0;
             document.getElementById('acTemp').textContent = data.ac_temp ?? 0;
 
-            /* ── 维修建议 ── */
-            const MAINT_THRESHOLD = 10;
-            let maintSuggestions = [];
-            if (fcImb >= MAINT_THRESHOLD) maintSuggestions.push({ cnt: fcImb, text: '建议检查叶轮平衡' });
-            if (fcMis >= MAINT_THRESHOLD) maintSuggestions.push({ cnt: fcMis, text: '建议检查联轴器对中' });
-            if (fcCav >= MAINT_THRESHOLD) maintSuggestions.push({ cnt: fcCav, text: '建议检查进口压力/液位' });
-            if (fcBrg >= MAINT_THRESHOLD) maintSuggestions.push({ cnt: fcBrg, text: '建议维修/更换轴承' });
+            /* ── 维修建议（基于 FFT 持续诊断 suggestion_fault） ── */
+            const SUGGESTION_MAP = {
+                1: '建议检查叶轮平衡',
+                2: '建议检查联轴器对中',
+                3: '建议检查进口压力或液位',
+                5: '建议维修或更换轴承'
+            };
+            let suggestionFault = data.suggestion_fault ?? 0;
             let maintBanner = document.getElementById('maintBanner');
-            if (maintSuggestions.length > 0) {
-                maintSuggestions.sort((a, b) => b.cnt - a.cnt);
-                document.getElementById('maintText').textContent = maintSuggestions[0].text
-                    + ' (累计 ' + maintSuggestions[0].cnt + ' 次)';
+            if (SUGGESTION_MAP[suggestionFault]) {
+                document.getElementById('maintText').textContent = SUGGESTION_MAP[suggestionFault];
                 maintBanner.style.display = 'block';
             } else {
                 maintBanner.style.display = 'none';
@@ -1035,7 +1076,7 @@
             let h = Math.floor(rt / 3600), m = Math.floor((rt % 3600) / 60), s = rt % 60;
             document.getElementById('runtimeDisplay').textContent = h + 'h' + m + 'm' + s + 's';
 
-            let fName = FAULT_NAMES[faultType] || '未知';
+            fName = FAULT_NAMES[faultType] || '未知';
             let fEl = document.getElementById('faultNameDisplay');
             fEl.textContent = fName;
             fEl.style.color = (faultType > 0) ? '#ef4444' : '#10b981';
