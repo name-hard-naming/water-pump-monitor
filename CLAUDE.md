@@ -136,7 +136,7 @@ OneWire bit-banging uses `rt_hw_us_delay()` without disabling interrupts, so hig
 
 ## SPI Protocol
 
-Fixed 55-byte binary frames, full-duplex.（详见 `spi_sender.h`）
+Fixed 64-byte binary frames, full-duplex.（详见 `spi_sender.h`）
 
 **Master→Slave (`pump_frame_t`):**
 
@@ -160,7 +160,11 @@ Fixed 55-byte binary frames, full-duplex.（详见 `spi_sender.h`）
 | 46 | cur_threshold | 2 | 当前电流阈值 mA |
 | 48 | temp_threshold | 4 | 当前温度阈值 0.1°C |
 | 52 | threshold_modified | 1 | 阈值已被修改标志 |
-| 53 | tail | 2 | 0x55AA |
+| 53 | rpm_1x_min_hz | 2 | FFT 转速下限 ×10 Hz |
+| 55 | rpm_1x_max_hz | 2 | FFT 转速上限 ×10 Hz |
+| 57 | fft_config_modified | 1 | FFT 配置已被修改标志 |
+| 58 | spare | 4 | 保留 |
+| 62 | tail | 2 | 0x55AA |
 
 **Slave→Master (`slave_ctrl_frame_t`):**
 
@@ -168,12 +172,15 @@ Fixed 55-byte binary frames, full-duplex.（详见 `spi_sender.h`）
 |------|------|------|------|
 | 0 | head | 2 | 0x55AA |
 | 2 | cmd | 1 | 0x01=启动, 0x00=停止, 0x10=WiFi成功, 0x11=WiFi认证失败, 0x12=WiFi格式错误 |
-| 3 | sub_cmd | 1 | 0x20=阈值更新 |
+| 3 | sub_cmd | 1 | 0x20=阈值更新, 0x21=FFT配置更新 |
 | 4 | vib_threshold | 4 | 网页端设定的振动阈值 |
 | 8 | cur_threshold | 2 | 网页端设定的电流阈值 mA |
 | 10 | temp_threshold | 4 | 网页端设定的温度阈值 0.1°C |
-| 14 | reserve | 39 | 填充 |
-| 53 | tail | 2 | 0xAA55 |
+| 14 | rpm_1x_min_hz | 2 | FFT 转速下限 ×10 Hz |
+| 16 | rpm_1x_max_hz | 2 | FFT 转速上限 ×10 Hz |
+| 18 | reserve | 35 | 填充 |
+| 53 | spare | 9 | 保留 |
+| 62 | tail | 2 | 0xAA55 |
 
 **WiFi 配置帧 (`wifi_config_frame_t`):** head=0xA55A，载荷格式 `SSID\0Password`。
 

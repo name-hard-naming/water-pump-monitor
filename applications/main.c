@@ -33,7 +33,7 @@
 #include <rtdbg.h>
 
 /* ==================== 报警阈值宏定义 ==================== */
-#define VIB_ALARM_THRESHOLD     12000000    /* 振动加速度平方和 (x²+y²+z²)，超过触发 */
+#define VIB_ALARM_THRESHOLD     1200000    /* 振动加速度平方和 (x²+y²+z²)，超过触发 */
 #define TEMP_ALARM_THRESHOLD    270        /* 温度 0.1°C (250=25.0°C)，超过触发 */
 #define CUR_ALARM_THRESHOLD     400       /* 电流 mA (1500=1.5A)，低于或等于触发 */
 
@@ -67,8 +67,9 @@
 #define RESTART_DELAY_CYCLES     6        /* 停泵等待 3s（6 × 500ms） */
 #define RESTART_GRACE_CYCLES     6        /* 冷却期 3s（6 × 500ms），结束后判定空转 */
 #define VIB_SPI_LCD_INTERVAL     10       /* 振动线程每 10 次采样做一次 SPI+LCD（200ms） */
-#define ALARM_MIN_HOLD_TICKS     (RT_TICK_PER_SECOND * 1)       /* 报警强制持续 1s，防停泵后振动消失立即解警 */
-#define POST_CLEAR_GRACE_TICKS   (RT_TICK_PER_SECOND * 4 )  /* 解警后 4s 内不触发空转，等电流爬升并稳定 */
+#define ALARM_MIN_HOLD_TICKS     (RT_TICK_PER_SECOND * 3)       /* 报警强制持续 3s，防停泵后振动未完全衰减就解警 → 重启 → 再报警振荡 */
+#define POST_CLEAR_GRACE_TICKS   (RT_TICK_PER_SECOND * 4)       /* 解警后 4s 内不触发空转，等电流爬升并稳定 */
+#define POST_CLEAR_VIB_GRACE_TICKS (RT_TICK_PER_SECOND * 2)     /* 解警后 2s 内跳过振动检测，防启动浪涌误触发 */
 #define REMOTE_CMD_COOLDOWN_TICKS (RT_TICK_PER_SECOND * 2)   /* 远程命令冷却期 2s，打破 ESP32 pump_state 反馈振荡 */
 
 /* ==================== 统一共享传感器数据（互斥锁保护） ==================== */
@@ -266,6 +267,9 @@ void lcd_request_stop(void)
     int should_start = 0;
     rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
     g_sensor.user_stop_request = 1;
+    /* 中止空转重试循环（若正在运行），防止用户停止后泵又被重试重启 */
+    g_sensor.restart_delay = 0;
+    g_sensor.grace         = 0;
     if (!g_sensor.alarm_active) {
         g_sensor.alarm_active       = 1;
         g_sensor.alarm_trigger_tick = rt_tick_get();
@@ -274,9 +278,7 @@ void lcd_request_stop(void)
     g_sensor.alarm_reason |= ALARM_REASON_LOCAL;
     rt_mutex_release(&g_sensor_mutex);
     if (should_start) {
-        /* 仅亮灯 + 断继电器，不启动蜂鸣器（本地按钮停止不需蜂鸣）*/
-        rt_pin_write(ALARM_LED_PIN, PIN_LOW);
-        rt_pin_write(ALARM_RELAY_PIN, PIN_HIGH);  /* NC端: 高电平=断开=停止 */
+        alarm_start();  /* 统一通过 alarm_start() 操作继电器+LED，保持消抖状态一致 */
     }
     rt_kprintf("[ALARM] LCD button: STOP pump (local)\n");
 }
@@ -494,19 +496,29 @@ static void spi_communicate(void)
                 } else if (recv_cmd == 0x00) {
                     LOG_D("Remote cmd: STOP PUMP (edge detected)");
                     rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+                    /* 用户主动远程停止：始终设置 user_stop_request，
+                     * 中止空转重试循环，防止报警期间 STOP 被忽略。 */
+                    g_sensor.user_stop_request = 1;
+                    g_sensor.restart_delay     = 0;
+                    g_sensor.grace             = 0;
                     if (!g_sensor.alarm_active) {
-                        g_sensor.user_stop_request = 1;
-                        g_sensor.alarm_reason       = ALARM_REASON_REMOTE;  /* 远程停止 */
+                        g_sensor.alarm_reason       = ALARM_REASON_REMOTE;
                         g_sensor.alarm_active       = 1;
                         g_sensor.alarm_trigger_tick = rt_tick_get();
                         rt_mutex_release(&g_sensor_mutex);
                         rt_kprintf("[ALARM] >>> remote stop <<<\n");
-                        rt_pin_write(ALARM_LED_PIN, PIN_LOW);
-                        rt_pin_write(ALARM_RELAY_PIN, PIN_HIGH);  /* NC端: 高电平=断开=停止 */
+                        alarm_start();  /* 统一入口，保持消抖状态一致 */
                     } else {
-                        /* 泵已在报警中（传感器触发），不覆盖 user_stop_request，
-                           保留传感器恢复后自动解警的能力 */
+                        /* 泵已在报警中。若报警由 LCD 本地按钮触发，此 cmd=0x00
+                         * 是 ESP32 pump_state 反馈同步的回显，非用户远程操作，
+                         * 不追加 REMOTE 位，避免原因显示为"本地+远程"的混乱。
+                         * 若是纯传感器报警或网页端主动停止，则正常追加 REMOTE。 */
+                        if (!(g_sensor.alarm_reason & ALARM_REASON_LOCAL)) {
+                            g_sensor.alarm_reason |= ALARM_REASON_REMOTE;
+                        }
                         rt_mutex_release(&g_sensor_mutex);
+                        rt_kprintf("[ALARM] >>> remote stop (during alarm, reason=0x%02X) <<<\n",
+                                   g_sensor.alarm_reason);
                     }
                 }
             }
@@ -631,6 +643,7 @@ static void vib_monitor_thread_entry(void *parameter)
 
             int was_alarm_before, was_normal, vib_recovered;
             int should_trigger = 0;
+            int in_vib_grace = 0;  /* 解警后振动冷却期内跳过检测 */
 
             /* 更新共享数据 + 检测报警边沿
              * 同时读取当前阈值（可能已被 LCD 修改） */
@@ -641,8 +654,14 @@ static void vib_monitor_thread_entry(void *parameter)
 
             int over_threshold = (sq > (int32_t)vib_thr);
 
+            /* 解警后冷却期：跳过振动报警检测，防止泵重启时的启动浪涌误触发 */
+            if (!g_sensor.alarm_active) {
+                in_vib_grace = (rt_tick_get() - g_sensor.post_clear_tick
+                                < POST_CLEAR_VIB_GRACE_TICKS);
+            }
+
             was_alarm_before = g_sensor.vib_alarm;//读取之前的振动报警位
-            was_normal = !g_sensor.vib_alarm && over_threshold;//之前振动没报警并且现在超过阈值
+            was_normal = !g_sensor.vib_alarm && over_threshold && !in_vib_grace;//之前振动没报警并且现在超过阈值（且不在冷却期）
             g_sensor.vib_alarm = over_threshold ? 1 : 0;//置报警位
             vib_recovered = was_alarm_before && !over_threshold;//之前振动报警并且现在没有超过阈值
 
@@ -858,9 +877,11 @@ static void ina219_monitor_thread_entry(void *parameter)
 {
     int ina219_was_fault = 0;   /* 记录上一周期是否 I2C 故障，用于掉电后重新校准 */
     static int phys_imp_count  = 0;    /* 物理不可能性连续计数（电路闭合但电流≈0） */
+    static int ina219_healthy  = 0;    /* INA219 芯片健康标志：CAL有效 + I2C正常 + 非物理不可能 */
     while (1)
     {
         feed_dog();
+        ina219_healthy = 0;  /* 每周期复位，仅在全部检查通过后才置 1 */
 
         /* ── 1. 读取 INA219 ── */
         float voltage = ina219_get_bus_voltage(&g_ina219_dev);
@@ -993,6 +1014,10 @@ static void ina219_monitor_thread_entry(void *parameter)
         g_sensor.power       = power;
         rt_mutex_release(&g_sensor_mutex);
 
+        /* INA219 芯片健康：CAL 非零 + I2C 正常 + 物理不可能性未触发
+         * → 电流读数可信，可以用于空转检测 */
+        ina219_healthy = 1;
+
         /* ── 2. 串口打印电参数 ── */
         {
             float vals[3] = {voltage, current, power};
@@ -1042,7 +1067,7 @@ static void ina219_monitor_thread_entry(void *parameter)
                 /* 仅当无振/温报警、无冷却、无用户停止、不在解警后保护期时才允许检测空转 */
                 int can_trigger = !vib && !temp && (grace == 0) && !user_stop
                                   && !in_post_clear_grace
-                                  && cur_ma > 10;  /* 排除 INA219 假读数（电路闭合时电流不可能≤10mA） */
+                                  && ina219_healthy;  /* INA219 已验证健康，电流读数可信 */
 
                 if (!cur_alarm && (cur_ma <= cur_thr) && can_trigger) {
                     /* 原子操作：在同一个锁内设置 alarm_reason、alarm_active、
@@ -1078,8 +1103,19 @@ static void ina219_monitor_thread_entry(void *parameter)
             }
             else if (cur_alarm)
             {
-                /* ═══ 报警中 且 当前报警是我（空转）引起的 ═══ */
-                if (restart_delay > 0)
+                /* ═══ 报警中 且 当前报警是我（空转）引起的 ═══
+                 * 若用户已主动停止（LCD/网页），中止重试循环，
+                 * 清除 cur_alarm 标志，让报警依赖 user_stop_request 保持。 */
+                if (user_stop) {
+                    rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+                    g_sensor.cur_alarm      = 0;
+                    g_sensor.restart_delay  = 0;
+                    g_sensor.grace          = 0;
+                    g_sensor.alarm_reason  &= ~ALARM_REASON_CUR;
+                    rt_mutex_release(&g_sensor_mutex);
+                    rt_kprintf("[ALARM] Dry-run retry aborted by user stop\n");
+                }
+                else if (restart_delay > 0)
                 {
                     /* ── 状态 B：等待重试（停泵 3s 倒计时） ── */
                     rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
@@ -1201,8 +1237,10 @@ static void temp_monitor_thread_entry(void *parameter)
         temp = ds18b20_read_temperature();
         feed_dog();
 
-        /* ── 一级过滤：超出 DS18B20 物理量程 → 读取失败 ── */
-        if (temp < -550 || temp > 1250) {
+        /* ── 一级过滤：超出 DS18B20 物理量程或上电默认值 85°C → 读取失败 ──
+         * DS18B20 上电默认值为 85.0°C (0x0550)，在转换未完成或
+         * OneWire 时序被破坏时可能返回此值，必须过滤。 */
+        if (temp < -550 || temp > 1250 || temp == 850) {
             LOG_W("DS18B20 bad reading: %d.%d C — reinitializing",
                   temp / 10, (temp < 0 ? -temp : temp) % 10);
 
@@ -1350,13 +1388,18 @@ static int system_hw_init(void)
 {
     rt_err_t ret;
 
+    /* 喂狗：覆盖 RT-Thread 组件初始化（LVGL/传感器框架等）消耗的时间 */
+    feed_dog();
+
     /* 1. 报警系统初始化（蜂鸣器 PWM + LED + 继电器） */
     LOG_I("--- Init Alarm System ---");
     alarm_init();
+    feed_dog();  /* 蜂鸣器 PWM 初始化可能耗时 */
 
     /* 2. MPU6050 加速度传感器初始化（内部循环重试直到成功） */
     LOG_I("--- Init MPU6050 ---");
     mpu6050_init();
+    feed_dog();  /* I2C 总线扫描可能耗时 */
 
     /* 3. INA219 电压/电流监测初始化 */
     LOG_I("--- Init INA219 ---");
@@ -1365,12 +1408,14 @@ static int system_hw_init(void)
         LOG_E("INA219 init failed, ret=%d", ret);
         g_sensor.sensor_fault |= SENSOR_FAULT_INA219;
     }
+    feed_dog();  /* I2C 通信可能耗时 */
 
     /* 4. SPI 通信初始化（与从机控制器的全双工链路） */
     LOG_I("--- Init SPI Sender ---");
     if (spi_sender_init() != RT_EOK) {
         LOG_E("SPI sender init failed!");
     }
+    feed_dog();  /* SPI 外设初始化可能耗时 */
 
     /* 5. ILI9341 LCD 显示屏初始化（内含 150ms+ 延迟，提前喂狗） */
     feed_dog();
@@ -1513,6 +1558,10 @@ static void create_threads(void)
  */
 int main(void)
 {
+    /* 看门狗在 INIT_APP_EXPORT 中启动（main 之前），
+     * 到此处可能已耗时数秒。立即喂狗防止超时复位。 */
+    feed_dog();
+
     LOG_I("PUMP-1 System Starting (multi-thread, decentralized alarm)...");
 
     /* 硬件初始化（一次性） */
