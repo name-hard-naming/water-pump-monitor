@@ -124,7 +124,9 @@ typedef struct __attribute__((packed)) {
     uint16_t rpm_1x_min_hz;          /* FFT 1X基频搜索下限 (×10, Hz) */
     uint16_t rpm_1x_max_hz;          /* FFT 1X基频搜索上限 (×10, Hz) */
     uint8_t  fft_config_modified;    /* 1=FFT配置已被用户修改 */
-    uint8_t  spare[4];               /* 预留 */
+    uint8_t  suggestion_fault;       /* FFT持续诊断建议类型(0=无) */
+    uint16_t fft_last_rpm;           /* 最近一次 FFT 估算转速(RPM) */
+    uint8_t  spare[1];               /* 预留 */
     uint16_t tail;          /* 0x55AA */
 } pump_frame_t;  /* 64 字节 */
 
@@ -138,11 +140,24 @@ typedef struct __attribute__((packed)) {
     uint16_t tail;          /* 0x5AA5 */
 } wifi_config_frame_t;  /* 64 字节 */
 
+/* FFT 频谱分片帧（与主控端 fft_spectrum_frame_t 内存布局一致，64 字节） */
+#define FRAME_HEAD_FFT_SPECTRUM  0xA55B
+#define FFT_SPECTRUM_CHUNK_BINS  30
+#define FFT_SPECTRUM_CHUNKS      4
+
+typedef struct __attribute__((packed)) {
+    uint16_t head;           /* 0xA55B */
+    uint8_t  chunk_id;       /* 0-3: 当前分片编号 */
+    uint8_t  total_chunks;   /* 4: 总分片数 */
+    uint16_t bins[FFT_SPECTRUM_CHUNK_BINS]; /* 30 个频谱 bin */
+} fft_spectrum_frame_t;  /* 64 字节 */
+
 /* SPI 接收联合体（同一 64 字节缓冲区，按帧类型解释） */
 typedef union {
-    pump_frame_t        sensor;
-    wifi_config_frame_t wifi_cfg;
-    uint8_t             raw[64];
+    pump_frame_t         sensor;
+    wifi_config_frame_t  wifi_cfg;
+    fft_spectrum_frame_t fft_spec;
+    uint8_t              raw[64];
 } spi_recv_union_t;
 
 /* ==================== 全局变量 ==================== */
@@ -185,6 +200,10 @@ static uint16_t    g_web_rpm_1x_min_hz    = 0;      /* 网页端设定的 1X 下
 static uint16_t    g_web_rpm_1x_max_hz    = 0;      /* 网页端设定的 1X 上限 (×10 Hz) */
 static int         g_fft_config_retries    = 0;      /* FFT 配置重发计数 */
 #define FFT_CONFIG_RETRY_MAX  10                    /* 最多重发 10 次 */
+
+/* FFT 频谱数据（SPI 从机分片重组） */
+static uint16_t g_fft_spectrum[120];
+static bool     g_fft_spectrum_updated = false;
 
 /* ==================== 前向声明 ==================== */
 static void process_wifi_config(void);
@@ -743,6 +762,29 @@ static void spi_slave_task(void *pvParameters)
                 continue;
             }
 
+            /* ── FFT 频谱分片帧处理（head=0xA55B） ── */
+            if (head_val == FRAME_HEAD_FFT_SPECTRUM) {
+                fft_spectrum_frame_t *fft = &local_recv.fft_spec;
+                uint8_t cid = fft->chunk_id;
+                if (cid < FFT_SPECTRUM_CHUNKS) {
+                    if (xSemaphoreTake(g_data_mutex, portMAX_DELAY) == pdTRUE) {
+                        uint16_t start = cid * FFT_SPECTRUM_CHUNK_BINS;
+                        for (int i = 0; i < FFT_SPECTRUM_CHUNK_BINS && (start + i) < 120; i++) {
+                            g_fft_spectrum[start + i] = fft->bins[i];
+                        }
+                        g_fft_spectrum_updated = true;
+                        xSemaphoreGive(g_data_mutex);
+                    }
+                }
+                /* FFT 帧也代表主控活跃 */
+                if (xSemaphoreTake(g_spi_tick_mutex, portMAX_DELAY) == pdTRUE) {
+                    g_last_spi_tick = xTaskGetTickCount();
+                    g_main_ctrl_online = true;
+                    xSemaphoreGive(g_spi_tick_mutex);
+                }
+                continue;
+            }
+
             /* ── 传感器数据帧处理（head=0xAA55） ── */
             if (local_recv.sensor.head == 0xAA55 && local_recv.sensor.tail == 0x55AA) {
                 // 更新主控最后活动时间
@@ -843,7 +885,7 @@ static void mqtt_report_task(void *pvParameters)
 {
     ESP_LOGI(TAG, "[MQTT Task] Started on Core %d", xPortGetCoreID());
     pump_frame_t tx_snapshot;
-    char json_pub_buf[1024];  /* 扩展以容纳阈值字段 */
+    char json_pub_buf[2560];  /* 扩展以容纳 FFT 120 bin 频谱数组 */
     TickType_t last_offline_heartbeat = 0;
 
     while (1) {
@@ -939,6 +981,29 @@ static void mqtt_report_task(void *pvParameters)
                                     ? fault_names[tx_snapshot.fault_type]
                                     : "unknown";
 
+            /* ── 构建 FFT 频谱数组字符串 ── */
+            char fft_arr[800] = "";
+            {
+                bool has_fft = false;
+                uint16_t fft_snap[120];
+                if (xSemaphoreTake(g_data_mutex, pdMS_TO_TICKS(5)) == pdTRUE) {
+                    if (g_fft_spectrum_updated) {
+                        memcpy(fft_snap, g_fft_spectrum, sizeof(fft_snap));
+                        g_fft_spectrum_updated = false;
+                        has_fft = true;
+                    }
+                    xSemaphoreGive(g_data_mutex);
+                }
+                if (has_fft) {
+                    int off = snprintf(fft_arr, sizeof(fft_arr), "\"fft_spectrum\":[");
+                    for (int i = 0; i < 120; i++) {
+                        off += snprintf(fft_arr + off, sizeof(fft_arr) - off,
+                                        "%s%u", (i > 0) ? "," : "", fft_snap[i]);
+                    }
+                    snprintf(fft_arr + off, sizeof(fft_arr) - off, "],");
+                }
+            }
+
             /* ── 构建扩展 JSON（含阈值+FFT配置字段，网页端可直接显示和修改） ── */
             snprintf(json_pub_buf, sizeof(json_pub_buf),
                 "{\"acc_x\":%d,\"acc_y\":%d,\"acc_z\":%d,\"sq_sum\":%lu,"
@@ -954,7 +1019,8 @@ static void mqtt_report_task(void *pvParameters)
                 "\"vib_threshold\":%lu,\"cur_threshold\":%d,\"temp_threshold\":%ld,"
                 "\"threshold_modified\":%u,"
                 "\"rpm_1x_min_hz\":%u,\"rpm_1x_max_hz\":%u,\"fft_config_modified\":%u,"
-                "\"unit\":\"pump_01\"}",
+                "\"suggestion_fault\":%u,\"fft_last_rpm\":%u,"
+                "%s\"unit\":\"pump_01\"}",
                 tx_snapshot.acc_x, tx_snapshot.acc_y, tx_snapshot.acc_z,
                 (unsigned long)tx_snapshot.sq_sum,
                 tx_snapshot.temp, tx_snapshot.current_ma,
@@ -974,7 +1040,10 @@ static void mqtt_report_task(void *pvParameters)
                 (unsigned int)tx_snapshot.threshold_modified,
                 (unsigned int)tx_snapshot.rpm_1x_min_hz,
                 (unsigned int)tx_snapshot.rpm_1x_max_hz,
-                (unsigned int)tx_snapshot.fft_config_modified);
+                (unsigned int)tx_snapshot.fft_config_modified,
+                (unsigned int)tx_snapshot.suggestion_fault,
+                (unsigned int)tx_snapshot.fft_last_rpm,
+                fft_arr);
 
             if (mqtt_client != NULL) {
                 esp_mqtt_client_publish(mqtt_client, MQTT_TOPIC_PUB, json_pub_buf, 0, 1, 0);
