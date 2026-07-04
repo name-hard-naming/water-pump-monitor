@@ -241,18 +241,6 @@ static lv_obj_t *g_fft_diag_prefix; /* "诊断" */
 static lv_obj_t *g_fft_diag_colon;  /* ":" */
 static lv_obj_t *g_fft_diag_val;   /* "正常" */
 
-/* Tab 按钮绘制回调 — 仅覆盖 FFT 按钮 (index 3) 字体为英文
- * ponytail: LV_PART_ITEMS 优先级最高，子 label 字体无效。
- * DRAW_PART_BEGIN 在绘制前直接修改 label_dsc->font 是唯一的 per-button 方案。 */
-static void tab_btns_draw_cb(lv_event_t *e)
-{
-    lv_obj_draw_part_dsc_t *dsc = lv_event_get_draw_part_dsc(e);
-    if (dsc->part != LV_PART_ITEMS || dsc->id != 3) return;
-    if (dsc->label_dsc) {
-        dsc->label_dsc->font = &lv_font_montserrat_14;
-    }
-}
-
 /* 频谱 X 轴刻度标签 — 频率 Hz */
 static void chart_fft_draw_cb(lv_event_t *e)
 {
@@ -648,11 +636,11 @@ static void create_tab_temp_cur(void)
 }
 
 /****************************
- * Tab 3: FFT 实时频谱
+ * Tab 3: 实时频谱
  ****************************/
 static void create_tab_fft(void)
 {
-    lv_obj_t *p = lv_tabview_add_tab(g_tabview, "FFT");
+    lv_obj_t *p = lv_tabview_add_tab(g_tabview, "频谱");
     lv_obj_set_scrollbar_mode(p, LV_SCROLLBAR_MODE_OFF);
 
     /* 标题：FFT (英文字体) + 实时频谱 (中文字体) */
@@ -672,7 +660,7 @@ static void create_tab_fft(void)
     /* 频谱柱状图 — draw_size=50 参照温电图电流轴，容纳 4 位刻度数字 */
     g_chart_fft = lv_chart_create(p);
     lv_obj_set_size(g_chart_fft, 187, 155);
-    lv_obj_align(g_chart_fft, LV_ALIGN_TOP_LEFT, 27, 24);
+    lv_obj_align(g_chart_fft, LV_ALIGN_TOP_LEFT, 35, 24);
     lv_chart_set_type(g_chart_fft, LV_CHART_TYPE_BAR);
     lv_chart_set_point_count(g_chart_fft, FFT_DISPLAY_BINS);
     lv_chart_set_range(g_chart_fft, LV_CHART_AXIS_PRIMARY_Y, 0, fft_y_max);
@@ -1145,15 +1133,8 @@ void lv_user_gui_init(void)
     /* Tab 2: 温/电 */
     create_tab_temp_cur();
 
-    /* Tab 3: FFT */
+    /* Tab 3: 频谱 */
     create_tab_fft();
-
-    /* FFT tab button font: LV_PART_ITEMS overrides child label fonts.
-     * Use DRAW_PART_BEGIN callback to modify font at draw time. */
-    {
-        lv_obj_t *btns = lv_tabview_get_tab_btns(g_tabview);
-        lv_obj_add_event_cb(btns, tab_btns_draw_cb, LV_EVENT_DRAW_PART_BEGIN, NULL);
-    }
 
     /* ---- 启停按钮（屏幕级，紧贴 tab 按钮栏下方靠边，仅状态页可见） ---- */
     {
