@@ -521,6 +521,7 @@ static void create_tab_status(void)
 static void create_tab_vib(void)
 {
     lv_obj_t *p = lv_tabview_add_tab(g_tabview, "振动");
+    lv_obj_set_scrollbar_mode(p, LV_SCROLLBAR_MODE_OFF);
 
     /* 三轴数值标签（ASCII 前缀 + 英文数值，避免混合字体方框） */
     vib_x_pfx = lv_label_create(p);
@@ -652,6 +653,7 @@ static void create_tab_temp_cur(void)
 static void create_tab_fft(void)
 {
     lv_obj_t *p = lv_tabview_add_tab(g_tabview, "FFT");
+    lv_obj_set_scrollbar_mode(p, LV_SCROLLBAR_MODE_OFF);
 
     /* 标题：FFT (英文字体) + 实时频谱 (中文字体) */
     {
