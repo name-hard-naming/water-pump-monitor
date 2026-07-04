@@ -187,6 +187,10 @@ static lv_obj_t *g_tabview;
 static lv_obj_t *g_tab_status;       /* Tab 0: 状态 */
 static lv_obj_t *g_bottom_bar;       /* 底部常驻栏 */
 
+/* 启停按钮（屏幕级，需在 tab 切换回调中显隐） */
+static lv_obj_t *g_btn_start;
+static lv_obj_t *g_btn_stop;
+
 /* Tab 0 标签 */
 static lv_obj_t *title_label;
 static lv_obj_t *vib_pfx, *vib_val;
@@ -1023,6 +1027,19 @@ static void display_refresh_cb(lv_timer_t *timer)
     display_refresh();
 }
 
+/* ==================== Tab 切换回调：启停按钮仅状态页可见 ==================== */
+static void tabview_change_cb(lv_event_t *e)
+{
+    uint16_t act = lv_tabview_get_tab_act(g_tabview);
+    if (act == 0) {
+        lv_obj_clear_flag(g_btn_start, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(g_btn_stop, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(g_btn_start, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(g_btn_stop, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
 /* ==================== LCD 按钮回调 ==================== */
 static void btn_start_handler(lv_event_t *e)
 {
@@ -1114,28 +1131,31 @@ void lv_user_gui_init(void)
         }
     }
 
-    /* ---- 启停按钮（屏幕级，紧贴 tab 按钮栏下方靠边） ---- */
+    /* ---- 启停按钮（屏幕级，紧贴 tab 按钮栏下方靠边，仅状态页可见） ---- */
     {
-        lv_obj_t *btn_start = lv_btn_create(lv_scr_act());
-        lv_obj_set_size(btn_start, 48, 26);
-        lv_obj_align(btn_start, LV_ALIGN_TOP_LEFT, 4, 28);
-        lv_obj_set_style_bg_color(btn_start, lv_color_hex(0x006000), LV_STATE_DEFAULT);
-        lv_obj_add_event_cb(btn_start, btn_start_handler, LV_EVENT_CLICKED, NULL);
-        lv_obj_t *lbl_start = lv_label_create(btn_start);
+        g_btn_start = lv_btn_create(lv_scr_act());
+        lv_obj_set_size(g_btn_start, 48, 26);
+        lv_obj_align(g_btn_start, LV_ALIGN_TOP_LEFT, 4, 28);
+        lv_obj_set_style_bg_color(g_btn_start, lv_color_hex(0x006000), LV_STATE_DEFAULT);
+        lv_obj_add_event_cb(g_btn_start, btn_start_handler, LV_EVENT_CLICKED, NULL);
+        lv_obj_t *lbl_start = lv_label_create(g_btn_start);
         lv_label_set_text(lbl_start, "开启");
         lv_obj_set_style_text_font(lbl_start, &my_font_chinese_16, 0);
         lv_obj_center(lbl_start);
 
-        lv_obj_t *btn_stop = lv_btn_create(lv_scr_act());
-        lv_obj_set_size(btn_stop, 48, 26);
-        lv_obj_align(btn_stop, LV_ALIGN_TOP_RIGHT, -4, 28);
-        lv_obj_set_style_bg_color(btn_stop, lv_color_hex(0x800000), LV_STATE_DEFAULT);
-        lv_obj_add_event_cb(btn_stop, btn_stop_handler, LV_EVENT_CLICKED, NULL);
-        lv_obj_t *lbl_stop = lv_label_create(btn_stop);
+        g_btn_stop = lv_btn_create(lv_scr_act());
+        lv_obj_set_size(g_btn_stop, 48, 26);
+        lv_obj_align(g_btn_stop, LV_ALIGN_TOP_RIGHT, -4, 28);
+        lv_obj_set_style_bg_color(g_btn_stop, lv_color_hex(0x800000), LV_STATE_DEFAULT);
+        lv_obj_add_event_cb(g_btn_stop, btn_stop_handler, LV_EVENT_CLICKED, NULL);
+        lv_obj_t *lbl_stop = lv_label_create(g_btn_stop);
         lv_label_set_text(lbl_stop, "关闭");
         lv_obj_set_style_text_font(lbl_stop, &my_font_chinese_16, 0);
         lv_obj_center(lbl_stop);
     }
+
+    /* 注册 tab 切换事件，控制启停按钮显隐 */
+    lv_obj_add_event_cb(g_tabview, tabview_change_cb, LV_EVENT_VALUE_CHANGED, NULL);
 
     /* ---- 底部常驻栏 ---- */
     create_bottom_bar();
