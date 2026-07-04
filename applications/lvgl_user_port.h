@@ -39,6 +39,7 @@ struct pump_display_data {
     uint16_t fault_cnt_cavitation;    /* 汽蚀 次数 */
     uint16_t fault_cnt_dryrun;        /* [废弃] 空转（INA219线程负责） */
     uint16_t fault_cnt_bearing;       /* 轴承故障 次数 */
+    uint8_t  suggestion_fault;       /* 当前激活的建议类型 (0=无) */
 
     /* ── 传感器报警次数统计 ── */
     uint16_t alarm_cnt_vib;           /* 异常振动报警 次数 */

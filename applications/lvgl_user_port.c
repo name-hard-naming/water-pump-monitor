@@ -1035,22 +1035,15 @@ static void display_refresh(void)
         lv_label_set_text(f7_val, fb);
     }
 
-    /* ===== 维修建议 ===== */
+    /* ===== 维修建议（基于连续检测） ===== */
     {
-        #define FAULT_MAINTENANCE_THRESHOLD  10
         const char *suggestion = NULL;
-        uint16_t max_cnt = 0;
-        if (d.fault_cnt_imbalance >= FAULT_MAINTENANCE_THRESHOLD && d.fault_cnt_imbalance > max_cnt) {
-            max_cnt = d.fault_cnt_imbalance; suggestion = "建议检查叶轮平衡";
-        }
-        if (d.fault_cnt_misalignment >= FAULT_MAINTENANCE_THRESHOLD && d.fault_cnt_misalignment > max_cnt) {
-            max_cnt = d.fault_cnt_misalignment; suggestion = "建议检查联轴器对中";
-        }
-        if (d.fault_cnt_cavitation >= FAULT_MAINTENANCE_THRESHOLD && d.fault_cnt_cavitation > max_cnt) {
-            max_cnt = d.fault_cnt_cavitation; suggestion = "建议检查进口压力或液位";
-        }
-        if (d.fault_cnt_bearing >= FAULT_MAINTENANCE_THRESHOLD && d.fault_cnt_bearing > max_cnt) {
-            max_cnt = d.fault_cnt_bearing; suggestion = "建议维修或更换轴承";
+        switch (d.suggestion_fault) {
+            case 1: suggestion = "建议检查叶轮平衡";       break; /* PUMP_FAULT_IMBALANCE */
+            case 2: suggestion = "建议检查联轴器对中";     break; /* PUMP_FAULT_MISALIGNMENT */
+            case 3: suggestion = "建议检查进口压力或液位"; break; /* PUMP_FAULT_CAVITATION */
+            case 5: suggestion = "建议维修或更换轴承";     break; /* PUMP_FAULT_BEARING */
+            default: break;
         }
         if (suggestion) {
             lv_label_set_text(maint_label, suggestion);

@@ -118,6 +118,12 @@ static struct
     uint16_t fault_cnt_dryrun;        /* [废弃] 空转（INA219线程负责） */
     uint16_t fault_cnt_bearing;       /* 轴承故障 次数 */
 
+    /* ── FFT 连续故障跟踪（vib_mon 写入，LCD 只读，用于维修建议显示/隐藏） ── */
+    uint8_t  suggestion_fault;       /* 当前激活的建议类型 (pump_fault_type_t, 0=无) */
+    uint8_t  suggestion_clear_cnt;   /* 连续未检测到建议类型的次数 */
+    uint8_t  fault_streak_type;      /* 当前连续检测的故障类型 */
+    uint16_t fault_streak_count;     /* 当前类型的连续次数 */
+
     /* ── 传感器报警次数统计（各传感器线程写入） ── */
     uint16_t alarm_cnt_vib;           /* 异常振动报警 次数 */
     uint16_t alarm_cnt_temp;          /* 温度过高报警 次数 */
@@ -556,6 +562,7 @@ static void lcd_display_update(void)
     disp.fault_cnt_misalignment = g_sensor.fault_cnt_misalignment;
     disp.fault_cnt_cavitation   = g_sensor.fault_cnt_cavitation;
     disp.fault_cnt_bearing      = g_sensor.fault_cnt_bearing;
+    disp.suggestion_fault       = g_sensor.suggestion_fault;
 
     /* 传感器报警次数统计 */
     disp.alarm_cnt_vib  = g_sensor.alarm_cnt_vib;
@@ -789,6 +796,36 @@ static void vib_monitor_thread_entry(void *parameter)
                         case PUMP_FAULT_CAVITATION:   g_sensor.fault_cnt_cavitation++;   break;
                         case PUMP_FAULT_BEARING:      g_sensor.fault_cnt_bearing++;      break;
                         default: break;
+                    }
+                    /* ── 连续故障跟踪（维修建议的显示/隐藏） ── */
+                    #define FAULT_STREAK_THRESHOLD  10    /* 连续 N 次触发建议 */
+                    #define SUGGESTION_CLEAR_CNT    3     /* 连续 N 次非该类型清除建议 */
+
+                    /* 更新连续故障 streak */
+                    if ((uint8_t)fault == g_sensor.fault_streak_type) {
+                        g_sensor.fault_streak_count++;
+                    } else {
+                        g_sensor.fault_streak_type  = (uint8_t)fault;
+                        g_sensor.fault_streak_count = 1;
+                    }
+
+                    /* 连续 >= 10 次 → 激活/更新建议 */
+                    if (fault != PUMP_FAULT_NONE && g_sensor.fault_streak_count >= FAULT_STREAK_THRESHOLD) {
+                        g_sensor.suggestion_fault     = (uint8_t)fault;
+                        g_sensor.suggestion_clear_cnt = 0;
+                    }
+
+                    /* 建议已激活时，检查是否连续 3 次未检测到该类型 → 清除 */
+                    if (g_sensor.suggestion_fault != PUMP_FAULT_NONE) {
+                        if ((uint8_t)fault != g_sensor.suggestion_fault) {
+                            g_sensor.suggestion_clear_cnt++;
+                            if (g_sensor.suggestion_clear_cnt >= SUGGESTION_CLEAR_CNT) {
+                                g_sensor.suggestion_fault     = PUMP_FAULT_NONE;
+                                g_sensor.suggestion_clear_cnt = 0;
+                            }
+                        } else {
+                            g_sensor.suggestion_clear_cnt = 0;  /* 再次检测到，重置清除计数 */
+                        }
                     }
                     rt_mutex_release(&g_sensor_mutex);
 
