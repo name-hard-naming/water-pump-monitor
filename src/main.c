@@ -885,7 +885,7 @@ static void mqtt_report_task(void *pvParameters)
 {
     ESP_LOGI(TAG, "[MQTT Task] Started on Core %d", xPortGetCoreID());
     pump_frame_t tx_snapshot;
-    char json_pub_buf[2560];  /* 扩展以容纳 FFT 120 bin 频谱数组 */
+    static char json_pub_buf[2560];  /* ponytail: static 避免栈溢出, 原为栈变量 */
     TickType_t last_offline_heartbeat = 0;
 
     while (1) {
@@ -982,7 +982,8 @@ static void mqtt_report_task(void *pvParameters)
                                     : "unknown";
 
             /* ── 构建 FFT 频谱数组字符串 ── */
-            char fft_arr[800] = "";
+            static char fft_arr[800];  /* ponytail: static 避免栈溢出 */
+            fft_arr[0] = '\0';
             {
                 bool has_fft = false;
                 uint16_t fft_snap[120];
