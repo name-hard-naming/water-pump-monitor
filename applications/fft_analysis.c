@@ -215,7 +215,7 @@ static pump_fault_type_t classify_fault(const float32_t *mag, uint32_t bins)
      * ============================================================= */
 
     /* 1. 静止/低能量底噪拒识（不是干转，只判正常） */
-    if (total_energy < 30000000.0f) {
+    if (total_energy < 60000000.0f) {
         LOG_I("[FFT] Total energy %.2f too low (Noise), treating as normal.", (double)total_energy);
         return PUMP_FAULT_NONE;
     }

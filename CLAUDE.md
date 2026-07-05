@@ -232,7 +232,7 @@ applications/       ← Application layer (project code)
   mpu6050.c/h         — MPU6050 wrapper (uses mpu6xxx package)
   ds18b20.c/h         — DS18B20 wrapper (uses ds18b20 package)
   ina219.c/h          — INA219 power monitor via I2C1
-  spi_sender.c/h      — SPI1 master, 16-byte frame protocol
+  spi_sender.c/h      — SPI1 主机，64 字节帧协议
   lcd_ili9341.c/h     — ILI9341 TFT driver (bit-banged SPI on GPIOB)
   lvgl_user_port.c/h  — LVGL display port + pump_display_data IPC
   watchdog_app.c/h    — IWDG watchdog (3s, auto-init via INIT_APP_EXPORT)
