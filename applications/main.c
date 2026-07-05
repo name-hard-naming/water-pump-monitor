@@ -33,9 +33,9 @@
 #include <rtdbg.h>
 
 /* ==================== 报警阈值宏定义 ==================== */
-#define VIB_ALARM_THRESHOLD     8000000   /* 振动加速度平方和 (x²+y²+z²)，超过触发 */
-#define TEMP_ALARM_THRESHOLD    270        /* 温度 0.1°C (250=25.0°C)，超过触发 */
-#define CUR_ALARM_THRESHOLD     700       /* 电流 mA (1500=1.5A)，低于或等于触发 */
+#define VIB_ALARM_THRESHOLD     30000000   /* 振动加速度平方和 (x²+y²+z²)，超过触发 */
+#define TEMP_ALARM_THRESHOLD    380        /* 温度 0.1°C (250=25.0°C)，超过触发 */
+#define CUR_ALARM_THRESHOLD     200       /* 电流 mA (1500=1.5A)，低于或等于触发 */
 
 /* 温度传感器数据过滤（防止 OneWire 时序被抢占导致的毛刺） */
 #define TEMP_MAX_DELTA          100        /* 两次采样间最大允许变化 10.0°C（0.1°C单位） */
@@ -776,6 +776,12 @@ static void vib_monitor_thread_entry(void *parameter)
                     fft_idx = 0;
 
                     feed_dog();  /* FFT 计算前喂狗 */
+
+                    /* 去重力直流偏置，防止频谱泄露（防御性调用；
+                     * axis_fft() 内部也会去直流，此处显式调用确保 buf 数据本身正确） */
+                    remove_dc_offset(fft_buf_x, FFT_SIZE);
+                    remove_dc_offset(fft_buf_y, FFT_SIZE);
+                    remove_dc_offset(fft_buf_z, FFT_SIZE);
 
                     float rpm = 0.0f;
                     pump_fault_type_t fault = fft_analyze(
