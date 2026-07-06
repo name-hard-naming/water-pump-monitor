@@ -633,7 +633,11 @@
         // ==========================================
         //  🔒 安全认证（SHA-256 哈希比对 + 1s 冷却防暴力破解）
         // ==========================================
-        const CORRECT_HASH = "549b63b4994ca8e1e3daafb3d8694cc1f4c12222b7069d51441250f076b04de5";
+        const DEFAULT_HASH = "549b63b4994ca8e1e3daafb3d8694cc1f4c12222b7069d51441250f076b04de5";
+        let storedHash = (function() {
+            try { return localStorage.getItem('pump_password_hash') || DEFAULT_HASH; }
+            catch(e) { return DEFAULT_HASH; }
+        })();
         let lastAttemptTime = 0;
 
         /* 纯 JS SHA-256 实现（兼容 file:// 协议，safe_add 防 32 位溢出） */
@@ -699,7 +703,7 @@
                 return;
             }
 
-            if (sha256(inputPassword) === CORRECT_HASH) {
+            if (sha256(inputPassword) === storedHash) {
                 document.getElementById('loginOverlay').style.display = 'none';
                 document.getElementById('mainDashboard').style.display = 'block';
                 document.getElementById('bottomNav').style.display = 'flex';
@@ -723,6 +727,11 @@
 
         let currentThresholds = { vib: 1200000, cur_ma: 200, temp_dc: 270 };
         let currentFFTConfig = { rpm_min: 80, rpm_max: 1200 };
+
+        /* WiFi 配置结果反馈 */
+        let lastWifiResult = 0;         /* 最近一次 WiFi 配置结果码: 0=无, 0x10=成功, 0x11=失败, 0x12=格式错误 */
+        let lastWifiResultTime = 0;     /* 结果时间戳 (秒) */
+        let wifiSendTime = 0;           /* 发送配置时的 Date.now() */
 
         let statusChart, vibWaveChart, curWaveChart, tempWaveChart, fftChart;
         const maxDataPoints = 50;
@@ -962,6 +971,16 @@
                 e2 = document.getElementById('fftRpmMaxRPM'); if (e2) e2.textContent = Math.round(rpmMaxHz * 60);
             }
 
+            /* ── WiFi 配置结果反馈 ── */
+            if (data.wifi_result !== undefined && data.wifi_result !== 0) {
+                lastWifiResult = data.wifi_result;
+                lastWifiResultTime = data.wifi_result_time || 0;
+                /* 若 WiFi 设置面板已打开且刚刚发送过配置，显示结果 */
+                if (currentSheet === 'wifi') {
+                    updateWiFiResultUI();
+                }
+            }
+
             let tempRaw = data.temp ?? 0;
             let tempC = (tempRaw / 10).toFixed(1);
             let tempThr = currentThresholds.temp_dc;
@@ -1090,7 +1109,7 @@
         // ==========================================
         //  底部导航 & 设置面板
         // ==========================================
-        let currentSheet = null; /* 'threshold' | 'fft' | 'wifi' */
+        let currentSheet = null; /* 'threshold' | 'fft' | 'wifi' | 'password' */
 
         document.querySelectorAll('#bottomNav .nav-item').forEach(btn => {
             btn.addEventListener('click', function() {
@@ -1141,8 +1160,11 @@
                 <button class="btn-outline" onclick="openFFTSheet()" style="width:100%;padding:14px;text-align:left;font-size:0.9rem;margin-bottom:8px;">
                     <i class="fas fa-wave-square"></i> FFT 诊断配置
                 </button>
-                <button class="btn-outline" onclick="openWiFiSheet()" style="width:100%;padding:14px;text-align:left;font-size:0.9rem;">
+                <button class="btn-outline" onclick="openWiFiSheet()" style="width:100%;padding:14px;text-align:left;font-size:0.9rem;margin-bottom:8px;">
                     <i class="fas fa-wifi"></i> WiFi 设置
+                </button>
+                <button class="btn-outline" onclick="openPasswordSheet()" style="width:100%;padding:14px;text-align:left;font-size:0.9rem;">
+                    <i class="fas fa-lock"></i> 修改登录密码
                 </button>
             `;
             submitBtn.style.display = 'none';
@@ -1235,9 +1257,12 @@
             const statusEl = document.getElementById('sheetStatus');
 
             title.innerHTML = '<i class="fas fa-wifi"></i> WiFi 设置';
-            hint.textContent = '修改后ESP32将尝试连接新网络';
+            hint.textContent = '修改后ESP32将尝试连接新网络，约需15秒';
             statusEl.textContent = '';
             currentSheet = 'wifi';
+            /* 重置结果状态：刚打开面板时清除上次结果，防止误显示旧结果 */
+            lastWifiResult = 0;
+            lastWifiResultTime = 0;
 
             fields.innerHTML = `
                 <div class="field">
@@ -1339,11 +1364,141 @@
                 statusEl.style.color = '#f59e0b'; return;
             }
 
+            /* 记录发送时间，用于超时检测 */
+            wifiSendTime = Date.now();
+            lastWifiResult = 0;
+            lastWifiResultTime = 0;
+
             const payload = JSON.stringify({ ssid: ssid, password: pass });
             mqttClient.publish(WIFICFG_TOPIC, payload, { qos: 1 }, (err) => {
-                if (err) { statusEl.textContent = '❌ 发送失败: ' + err.message; statusEl.style.color = '#ef4444'; }
-                else { statusEl.textContent = '✅ WiFi配置已发送'; statusEl.style.color = '#10b981'; }
+                if (err) {
+                    statusEl.textContent = '❌ 发送失败: ' + err.message;
+                    statusEl.style.color = '#ef4444';
+                } else {
+                    statusEl.textContent = '⏳ 正在配置WiFi，请等待...';
+                    statusEl.style.color = '#06b6d4';
+                    /* 启动超时轮询：每 2 秒检查一次结果，最长等 35 秒 */
+                    checkWiFiResult(0);
+                }
             });
+        }
+
+        /* 轮询 WiFi 配置结果（最多 18 次 × 2s = 36s 超时） */
+        function checkWiFiResult(attempt) {
+            if (currentSheet !== 'wifi') return;  /* 用户已离开面板 */
+            if (lastWifiResult !== 0) {
+                updateWiFiResultUI();
+                return;  /* 结果已到达 */
+            }
+            if (attempt >= 18) {
+                /* 超时 */
+                const statusEl = document.getElementById('sheetStatus');
+                if (statusEl) {
+                    statusEl.textContent = '⏰ 配置超时，请检查联网端是否在线';
+                    statusEl.style.color = '#f59e0b';
+                }
+                return;
+            }
+            setTimeout(function() { checkWiFiResult(attempt + 1); }, 2000);
+        }
+
+        /* 根据 lastWifiResult 更新面板状态文字 */
+        function updateWiFiResultUI() {
+            const statusEl = document.getElementById('sheetStatus');
+            if (!statusEl) return;
+            switch (lastWifiResult) {
+                case 0x10:  /* WIFI_RESULT_OK */
+                    statusEl.textContent = '✅ WiFi配置成功！ESP32已连接新网络';
+                    statusEl.style.color = '#10b981';
+                    break;
+                case 0x11:  /* WIFI_RESULT_AUTH_FAIL */
+                    statusEl.textContent = '❌ WiFi连接失败：名称或密码错误';
+                    statusEl.style.color = '#ef4444';
+                    break;
+                case 0x12:  /* WIFI_RESULT_BAD_FORMAT */
+                    statusEl.textContent = '⚠️ 输入格式错误，仅支持英文数字及符号';
+                    statusEl.style.color = '#f59e0b';
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        /* ── 修改登录密码 ── */
+        function openPasswordSheet() {
+            const title = document.getElementById('sheetTitle');
+            const hint = document.getElementById('sheetHint');
+            const fields = document.getElementById('sheetFields');
+            const submitBtn = document.getElementById('sheetSubmitBtn');
+            const cancelBtn = document.getElementById('sheetCancelBtn');
+            const statusEl = document.getElementById('sheetStatus');
+
+            title.innerHTML = '<i class="fas fa-lock"></i> 修改登录密码';
+            hint.textContent = '输入当前密码验证身份，然后设置新密码';
+            statusEl.textContent = '';
+            currentSheet = 'password';
+
+            fields.innerHTML = `
+                <div class="field">
+                    <label>当前密码</label>
+                    <input type="password" id="pwdCurrent" placeholder="请输入当前密码" maxlength="32">
+                </div>
+                <div class="field">
+                    <label>新密码</label>
+                    <input type="password" id="pwdNew" placeholder="4-32 字符" maxlength="32">
+                </div>
+                <div class="field">
+                    <label>确认新密码</label>
+                    <input type="password" id="pwdConfirm" placeholder="再次输入新密码" maxlength="32">
+                </div>
+            `;
+            submitBtn.style.display = 'block';
+            submitBtn.textContent = '确认修改';
+            submitBtn.onclick = submitPassword;
+            cancelBtn.textContent = '返回';
+            cancelBtn.onclick = openSettingsMenu;
+        }
+
+        function submitPassword() {
+            const statusEl = document.getElementById('sheetStatus');
+            const curVal = document.getElementById('pwdCurrent').value;
+            const newVal = document.getElementById('pwdNew').value;
+            const cnfVal = document.getElementById('pwdConfirm').value;
+
+            if (!curVal)  { statusEl.textContent = '⚠️ 请输入当前密码'; statusEl.style.color = '#f59e0b'; return; }
+            if (!newVal)  { statusEl.textContent = '⚠️ 请输入新密码'; statusEl.style.color = '#f59e0b'; return; }
+            if (!cnfVal)  { statusEl.textContent = '⚠️ 请确认新密码'; statusEl.style.color = '#f59e0b'; return; }
+
+            if (sha256(curVal) !== storedHash) {
+                statusEl.textContent = '❌ 当前密码错误';
+                statusEl.style.color = '#ef4444'; return;
+            }
+            if (newVal.length < 4) {
+                statusEl.textContent = '⚠️ 新密码长度 4-32 字符';
+                statusEl.style.color = '#f59e0b'; return;
+            }
+            if (newVal !== cnfVal) {
+                statusEl.textContent = '⚠️ 两次输入不一致';
+                statusEl.style.color = '#f59e0b'; return;
+            }
+            if (newVal === curVal) {
+                statusEl.textContent = '⚠️ 新密码不能与当前密码相同';
+                statusEl.style.color = '#f59e0b'; return;
+            }
+
+            var newHash = sha256(newVal);
+            try {
+                localStorage.setItem('pump_password_hash', newHash);
+                storedHash = newHash;
+                statusEl.textContent = '✅ 密码修改成功';
+                statusEl.style.color = '#10b981';
+                document.getElementById('pwdCurrent').value = '';
+                document.getElementById('pwdNew').value = '';
+                document.getElementById('pwdConfirm').value = '';
+            } catch(e) {
+                statusEl.textContent = '❌ 浏览器不支持本地存储，无法保存密码';
+                statusEl.style.color = '#ef4444';
+            }
         }
 
         // ==========================================
