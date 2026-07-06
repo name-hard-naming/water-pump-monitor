@@ -186,6 +186,10 @@ static char        g_new_pass[33]         = {0};    /* 新 WiFi 密码（最多 
 static SemaphoreHandle_t g_wifi_cfg_mutex = NULL;   /* 保护 WiFi 配置数据 */
 static bool        g_wifi_got_ip_flag     = false;  /* IP 获取标志（由事件回调设置） */
 
+/* WiFi 配置结果反馈（供网页端查询） */
+static uint8_t     g_last_wifi_result      = 0;      /* 最近一次 WiFi 配置结果码 */
+static uint32_t    g_last_wifi_result_time = 0;      /* 结果产生时间戳（秒） */
+
 /* 网页端阈值更新相关 */
 static bool        g_threshold_pending    = false;  /* 有待发送给主控的阈值更新 */
 static uint32_t    g_web_vib_threshold    = 0;      /* 网页端设定的振动阈值 */
@@ -381,6 +385,10 @@ static void process_wifi_config(void)
         }
     }
 
+    /* 记录结果供网页端查询 */
+    g_last_wifi_result      = g_wifi_config_result;
+    g_last_wifi_result_time = xTaskGetTickCount() * portTICK_PERIOD_MS / 1000;
+
     /* 清除 pending 标志 */
     if (xSemaphoreTake(g_wifi_cfg_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
         g_wifi_config_pending = false;
@@ -532,6 +540,7 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
                         strncpy(g_new_pass, pass, sizeof(g_new_pass) - 1);
                         g_wifi_config_pending = true;
                         g_wifi_config_result = 0;
+                        g_last_wifi_result = 0;   /* 清除旧结果，防止网页端误读 */
                         xSemaphoreGive(g_wifi_cfg_mutex);
                     }
                 } else {
@@ -734,6 +743,7 @@ static void spi_slave_task(void *pvParameters)
                                     strncpy(g_new_pass, pass, sizeof(g_new_pass) - 1);
                                     g_wifi_config_pending = true;
                                     g_wifi_config_result = 0;
+                                    g_last_wifi_result = 0;   /* 清除旧结果，防止网页端误读 */
                                     xSemaphoreGive(g_wifi_cfg_mutex);
                                     ESP_LOGI(TAG, "[WiFi CFG] Queued for processing");
                                 }
@@ -1005,7 +1015,7 @@ static void mqtt_report_task(void *pvParameters)
                 }
             }
 
-            /* ── 构建扩展 JSON（含阈值+FFT配置字段，网页端可直接显示和修改） ── */
+            /* ── 构建扩展 JSON（含阈值+FFT配置+WiFi结果字段，网页端可直接显示和修改） ── */
             snprintf(json_pub_buf, sizeof(json_pub_buf),
                 "{\"acc_x\":%d,\"acc_y\":%d,\"acc_z\":%d,\"sq_sum\":%lu,"
                 "\"temp\":%d,\"cur_ma\":%d,\"voltage_mv\":%u,\"power_mw\":%u,"
@@ -1021,6 +1031,7 @@ static void mqtt_report_task(void *pvParameters)
                 "\"threshold_modified\":%u,"
                 "\"rpm_1x_min_hz\":%u,\"rpm_1x_max_hz\":%u,\"fft_config_modified\":%u,"
                 "\"suggestion_fault\":%u,\"fft_last_rpm\":%u,"
+                "\"wifi_result\":%u,\"wifi_result_time\":%lu,"
                 "%s\"unit\":\"pump_01\"}",
                 tx_snapshot.acc_x, tx_snapshot.acc_y, tx_snapshot.acc_z,
                 (unsigned long)tx_snapshot.sq_sum,
@@ -1044,6 +1055,8 @@ static void mqtt_report_task(void *pvParameters)
                 (unsigned int)tx_snapshot.fft_config_modified,
                 (unsigned int)tx_snapshot.suggestion_fault,
                 (unsigned int)tx_snapshot.fft_last_rpm,
+                (unsigned int)g_last_wifi_result,
+                (unsigned long)g_last_wifi_result_time,
                 fft_arr);
 
             if (mqtt_client != NULL) {
