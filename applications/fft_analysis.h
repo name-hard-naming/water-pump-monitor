@@ -42,23 +42,31 @@ typedef struct {
     float    bearing_freq_multiplier; /* 轴承搜索起始 = 1X × N（默认 4.0） */
     float    bearing_amp_ratio;       /* 轴承峰 > 1X峰 × 此比例（默认 0.2） */
 
-    float    harmonic_tolerance_hz;   /* 谐波匹配容差 Hz（默认 5.0，M型频谱边带宽） */
+    float    harmonic_tolerance_hz;   /* 谐波匹配容差 Hz */
 
     float    peak_prominence_min;     /* 1X 峰必须 > 频谱均值 × N */
+
+    /* ── 可配置阈值（原硬编码，现开放配置）── */
+    float    total_energy_threshold;         /* 总能量底噪阈值，低于此值视为静止/噪声 */
+    float    harmonic_search_half_width_hz;  /* 2X 谐波搜索半宽 Hz */
+    float    harmonic_search_min_hz;         /* 2X 搜索下限保护 Hz */
 } pump_diag_config_t;
 
 #define PUMP_DIAG_CONFIG_DEFAULT { \
     .fft_size = FFT_SIZE, \
     .sample_rate_hz = SAMPLE_RATE_HZ, \
-    .rpm_1x_min_hz = 8.0f, \
-    .rpm_1x_max_hz = 120.0f, \
-    .cavitation_hf_ratio = 0.25f, \
-    .misalignment_2x1x_ratio = 1.80f, \
-    .imbalance_2x1x_max = 0.40f, \
-    .bearing_freq_multiplier = 4.0f, \
-    .bearing_amp_ratio = 0.20f, \
-    .harmonic_tolerance_hz = 5.0f, \
-    .peak_prominence_min = 3.0f, \
+    .rpm_1x_min_hz = 20.0f,              /* 离心泵 1450RPM≈24Hz */ \
+    .rpm_1x_max_hz = 55.0f,              /* 离心泵 2900RPM≈48Hz */ \
+    .cavitation_hf_ratio = 0.30f,         /* 离心泵汽蚀宽频噪声更显著 */ \
+    .misalignment_2x1x_ratio = 0.70f,     /* 离心泵不对中: 2X/1X > 0.7 */ \
+    .imbalance_2x1x_max = 0.25f,          /* 离心泵不平衡: 2X/1X < 0.25 */ \
+    .bearing_freq_multiplier = 5.0f,      /* 轴承特征频率倍数 */ \
+    .bearing_amp_ratio = 0.15f,           /* 轴承峰阈值 */ \
+    .harmonic_tolerance_hz = 3.0f,        /* 离心泵谐波更窄 */ \
+    .peak_prominence_min = 4.0f,          /* 1X信号显著性 */ \
+    .total_energy_threshold = 80000000.0f, /* 总能量底噪 */ \
+    .harmonic_search_half_width_hz = 20.0f, /* 2X搜索半宽 */ \
+    .harmonic_search_min_hz = 40.0f,       /* 2X搜索下限 */ \
 }
 
 /* ==================== API 函数 ==================== */

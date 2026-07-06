@@ -1,6 +1,6 @@
 /*
  * FFT 振动频谱分析与水泵故障诊断模块
- * 最终适配版：针对 MPU6050 及微型隔膜泵 M 型频谱特征的优化
+ * 针对 MPU6050 及工业离心泵频谱特征的优化
  */
 
 #include <rtthread.h>
@@ -20,8 +20,7 @@ static pump_diag_config_t g_diag_config;
 #define FFT_BUF_SIZE (FFT_SIZE * 2)
 #define MAG_BUF_SIZE (FFT_SIZE / 2)
 
-/* 谐波频带半宽：M型频谱中1X和2X频带各约50Hz宽，
- * 峰值可能不在频带中心，需±35Hz（70Hz覆盖）确保捕获整个频带 */
+/* 谐波频带半宽：用于能量计算中界定1X和2X谐波频带范围 */
 #define HARMONIC_BAND_HALF_WIDTH_HZ  35.0f
 
 /* ==================== 全局 FFT 缓冲区 ==================== */
@@ -168,12 +167,14 @@ static pump_fault_type_t classify_fault(const float32_t *mag, uint32_t bins)
         }
     }
 
-    /* ── 3. 找 2X 谐波（±50Hz宽搜，下限110Hz避免侵入1X频带）── */
+    /* ── 3. 找 2X 谐波（配置化搜索半宽 + 下限保护）── */
     float32_t peak2_amp = 0.0f;
     float target_2x = peak1_freq * 2.0f;
-    float search_2x_low  = target_2x - 50.0f;
-    float search_2x_high = target_2x + 50.0f;
-    if (search_2x_low < 110.0f) search_2x_low = 110.0f;  /* 不低于110Hz */
+    float half_w = g_diag_config.harmonic_search_half_width_hz;
+    float search_2x_low  = target_2x - half_w;
+    float search_2x_high = target_2x + half_w;
+    if (search_2x_low < g_diag_config.harmonic_search_min_hz)
+        search_2x_low = g_diag_config.harmonic_search_min_hz;
     int peak2_bin = find_peak_bin(mag, bins,
                                   search_2x_low, search_2x_high,
                                   &peak2_amp);
@@ -186,7 +187,7 @@ static pump_fault_type_t classify_fault(const float32_t *mag, uint32_t bins)
                                   target_3x + tol * 1.5f,
                                   &peak3_amp);
 
-    /* ── 5. 谐波频带能量分析（M型频谱：能量集中在1X和2X频带）── */
+    /* ── 5. 谐波频带能量分析 ── */
     float32_t total_energy = band_energy(mag, bins, FREQ_RESOLUTION, nyquist);
 
     float32_t e_1x_band = band_energy(mag, bins,
@@ -211,23 +212,23 @@ static pump_fault_type_t classify_fault(const float32_t *mag, uint32_t bins)
           (double)non_harm_ratio, (double)total_energy);
 
     /* =============================================================
-     * ★ 判断逻辑（针对微型隔膜泵 M 型频谱优化）★
+     * ★ 判断逻辑（针对工业离心泵频谱特征优化）★
      * ============================================================= */
 
-    /* 1. 静止/低能量底噪拒识（不是干转，只判正常） */
-    if (total_energy < 60000000.0f) {
+    /* 1. 静止/低能量底噪拒识 */
+    if (total_energy < g_diag_config.total_energy_threshold) {
         LOG_I("[FFT] Total energy %.2f too low (Noise), treating as normal.", (double)total_energy);
         return PUMP_FAULT_NONE;
     }
 
-    /* 2. 不对中：2X 显著高于 1X（M型正常≈1.0，阈值 1.80） */
+    /* 2. 不对中：2X 显著高于 1X */
     if (ratio_2x_1x > g_diag_config.misalignment_2x1x_ratio) {
         LOG_I("[FFT] 2X/1X ratio %.2f > %.2f → MISALIGNMENT",
               (double)ratio_2x_1x, (double)g_diag_config.misalignment_2x1x_ratio);
         return PUMP_FAULT_MISALIGNMENT;
     }
 
-    /* 3. 不平衡：2X 显著低于 1X（M型正常≈1.0，阈值 0.40） */
+    /* 3. 不平衡：2X 显著低于 1X */
     if (ratio_2x_1x < g_diag_config.imbalance_2x1x_max) {
         LOG_I("[FFT] 2X/1X ratio %.2f < %.2f → IMBALANCE",
               (double)ratio_2x_1x, (double)g_diag_config.imbalance_2x1x_max);
@@ -247,7 +248,7 @@ static pump_fault_type_t classify_fault(const float32_t *mag, uint32_t bins)
         }
     }
 
-    /* 5. 汽蚀：非谐波能量占比超标（正常M型非谐波占比很低） */
+    /* 5. 汽蚀：非谐波能量占比超标（宽频噪声特征） */
     if (non_harm_ratio > g_diag_config.cavitation_hf_ratio) {
         LOG_I("[FFT] Non-harm ratio %.2f > %.2f → CAVITATION",
               (double)non_harm_ratio, (double)g_diag_config.cavitation_hf_ratio);
