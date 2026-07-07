@@ -89,14 +89,14 @@ static void ta_focus_cb(lv_event_t *e)
 #define TA_W  230
 #define TA_H  28
 
-static lv_obj_t *create_input_row(lv_obj_t *parent, const char *label_cn,
+static lv_obj_t *create_input_row(lv_obj_t *parent, const char *label_text,
                                    const char *placeholder, int y_pos)
 {
-    lv_obj_t *cn = lv_label_create(parent);
-    lv_label_set_text(cn, label_cn);
-    lv_obj_set_style_text_font(cn, &my_font_chinese_16, 0);
-    lv_obj_set_style_text_color(cn, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_align(cn, LV_ALIGN_TOP_LEFT, 5, y_pos);
+    lv_obj_t *label = lv_label_create(parent);
+    lv_label_set_text(label, label_text);
+    lv_obj_set_style_text_font(label, &my_font_chinese_16, 0);
+    lv_obj_set_style_text_color(label, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_align(label, LV_ALIGN_TOP_LEFT, 5, y_pos);
 
     lv_obj_t *ta = lv_textarea_create(parent);
     lv_textarea_set_one_line(ta, true);
@@ -391,9 +391,9 @@ void fft_config_ui_create(lv_obj_t *parent)
         lv_obj_set_style_text_color(h, lv_color_hex(0xAAAAAA), 0);
         lv_obj_align(h, LV_ALIGN_TOP_MID, 0, 2);
     }
-    g_ta_rpm_min     = create_input_row(g_panel[0], "最低转速(Hz):", "e.g. 8.0", 24);
-    g_ta_rpm_max     = create_input_row(g_panel[0], "最高转速(Hz):", "e.g. 120.0", 79);
-    g_ta_total_energy = create_input_row(g_panel[0], "底噪阈值(>通过):", "e.g. 80000000", 134);
+    g_ta_rpm_min     = create_input_row(g_panel[0], "最低转速", "e.g. 8.0", 24);
+    g_ta_rpm_max     = create_input_row(g_panel[0], "最高转速", "e.g. 120.0", 79);
+    g_ta_total_energy = create_input_row(g_panel[0], "底噪阈值", "e.g. 80000000", 134);
 
     /* ── 页2/4: 故障判断阈值 ── */
     g_panel[1] = create_page_panel(g_page);
@@ -404,9 +404,9 @@ void fft_config_ui_create(lv_obj_t *parent)
         lv_obj_set_style_text_color(h, lv_color_hex(0xAAAAAA), 0);
         lv_obj_align(h, LV_ALIGN_TOP_MID, 0, 2);
     }
-    g_ta_cavitation   = create_input_row(g_panel[1], "汽蚀比值(>触发):", "e.g. 0.300", 24);
-    g_ta_misalignment = create_input_row(g_panel[1], "不对中比(>触发):", "e.g. 0.70", 79);
-    g_ta_imbalance    = create_input_row(g_panel[1], "不平衡比(<触发):", "e.g. 0.25", 134);
+    g_ta_cavitation   = create_input_row(g_panel[1], "汽蚀比值", "e.g. 0.300", 24);
+    g_ta_misalignment = create_input_row(g_panel[1], "不对中比", "e.g. 0.70", 79);
+    g_ta_imbalance    = create_input_row(g_panel[1], "不平衡比", "e.g. 0.25", 134);
 
     /* ── 页3/4: 轴承检测参数 ── */
     g_panel[2] = create_page_panel(g_page);
@@ -417,22 +417,22 @@ void fft_config_ui_create(lv_obj_t *parent)
         lv_obj_set_style_text_color(h, lv_color_hex(0xAAAAAA), 0);
         lv_obj_align(h, LV_ALIGN_TOP_MID, 0, 2);
     }
-    g_ta_bearing_mul = create_input_row(g_panel[2], "轴承倍数(x1X):", "e.g. 5.0", 24);
-    g_ta_bearing_amp = create_input_row(g_panel[2], "轴承幅比(x1X峰):", "e.g. 0.150", 79);
-    g_ta_harmonic_tol = create_input_row(g_panel[2], "谐波容差(Hz):", "e.g. 3.0", 134);
+    g_ta_bearing_mul = create_input_row(g_panel[2], "轴承倍数", "e.g. 5.0", 24);
+    g_ta_bearing_amp = create_input_row(g_panel[2], "轴承幅比", "e.g. 0.150", 79);
+    g_ta_harmonic_tol = create_input_row(g_panel[2], "谐波容差", "e.g. 3.0", 134);
 
     /* ── 页4/4: 峰值与高级参数 ── */
     g_panel[3] = create_page_panel(g_page);
     {
         lv_obj_t *h = lv_label_create(g_panel[3]);
-        lv_label_set_text(h, "峰值检测与2X谐波搜索");
+        lv_label_set_text(h, "峰值检测与谐波搜索");
         lv_obj_set_style_text_font(h, &my_font_chinese_16, 0);
         lv_obj_set_style_text_color(h, lv_color_hex(0xAAAAAA), 0);
         lv_obj_align(h, LV_ALIGN_TOP_MID, 0, 2);
     }
-    g_ta_peak_prom = create_input_row(g_panel[3], "峰值显著性(x均值):", "e.g. 4.0", 24);
-    g_ta_harm_half = create_input_row(g_panel[3], "2X搜索半宽(Hz):", "e.g. 20.0", 79);
-    g_ta_harm_min  = create_input_row(g_panel[3], "2X搜索下限(Hz):", "e.g. 40.0", 134);
+    g_ta_peak_prom = create_input_row(g_panel[3], "峰值显著性", "e.g. 4.0", 24);
+    g_ta_harm_half = create_input_row(g_panel[3], "搜索半宽", "e.g. 20.0", 79);
+    g_ta_harm_min  = create_input_row(g_panel[3], "搜索下限", "e.g. 40.0", 134);
 
     /* ── 结果提示 ── */
     g_result_label = lv_label_create(g_page);
