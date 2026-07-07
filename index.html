@@ -388,6 +388,7 @@
         .sheet-overlay.show { display: flex; }
         .sheet {
             width: 100%; max-width: 800px;
+            max-height: 85vh; overflow-y: auto;
             background: var(--bg-surface);
             border: 1px solid var(--border-card);
             border-radius: var(--radius-xl) var(--radius-xl) 0 0;
@@ -416,6 +417,11 @@
         }
         .sheet .field .hint {
             font-size: 0.7rem; color: var(--text-muted);
+        }
+        .sheet .section-label {
+            text-align: center; font-size: 0.7rem; color: var(--accent);
+            padding: 8px 0 4px 0; letter-spacing: 2px;
+            border-top: 1px solid var(--border-subtle); margin-top: 4px;
         }
         .sheet .btn-row { margin-top: 16px; }
         .sheet .btn-primary {
@@ -726,7 +732,14 @@
         const WIFICFG_TOPIC = '/pump/wificonfig';
 
         let currentThresholds = { vib: 1200000, cur_ma: 200, temp_dc: 270 };
-        let currentFFTConfig = { rpm_min: 80, rpm_max: 1200 };
+        let currentDiagConfig = {
+            rpm_min: 80, rpm_max: 1200,
+            cavitation_hf_ratio: 300, misalignment_2x1x_ratio: 70,
+            imbalance_2x1x_max: 25, bearing_freq_multiplier: 50,
+            bearing_amp_ratio: 150, harmonic_tolerance_hz: 30,
+            peak_prominence_min: 40, total_energy_threshold: 80000000,
+            harmonic_search_half_width_hz: 200, harmonic_search_min_hz: 400
+        };
 
         /* WiFi 配置结果反馈 */
         let lastWifiResult = 0;         /* 最近一次 WiFi 配置结果码: 0=无, 0x10=成功, 0x11=失败, 0x12=格式错误 */
@@ -961,14 +974,28 @@
             }
 
             if (data.rpm_1x_min_hz !== undefined) {
-                currentFFTConfig.rpm_min = data.rpm_1x_min_hz;
-                currentFFTConfig.rpm_max = data.rpm_1x_max_hz;
+                currentDiagConfig.rpm_min = data.rpm_1x_min_hz;
+                currentDiagConfig.rpm_max = data.rpm_1x_max_hz ?? 1200;
                 var rpmMinHz = (data.rpm_1x_min_hz / 10).toFixed(1);
-                var rpmMaxHz = (data.rpm_1x_max_hz / 10).toFixed(1);
+                var rpmMaxHz = ((data.rpm_1x_max_hz ?? 1200) / 10).toFixed(1);
                 var e2; e2 = document.getElementById('fftRpmMinCur'); if (e2) e2.textContent = rpmMinHz;
                 e2 = document.getElementById('fftRpmMaxCur'); if (e2) e2.textContent = rpmMaxHz;
                 e2 = document.getElementById('fftRpmMinRPM'); if (e2) e2.textContent = Math.round(rpmMinHz * 60);
                 e2 = document.getElementById('fftRpmMaxRPM'); if (e2) e2.textContent = Math.round(rpmMaxHz * 60);
+            }
+            /* 扩展诊断配置参数（0 表示主控端尚未上报，逐字段回退默认值） */
+            /* ponytail: ?? 代替 || — 0 是合法参数值，不应被默认值覆盖 */
+            if (data.cavitation_hf_ratio !== undefined) {
+                currentDiagConfig.cavitation_hf_ratio = data.cavitation_hf_ratio ?? 300;
+                currentDiagConfig.misalignment_2x1x_ratio = data.misalignment_2x1x_ratio ?? 70;
+                currentDiagConfig.imbalance_2x1x_max = data.imbalance_2x1x_max ?? 25;
+                currentDiagConfig.bearing_freq_multiplier = data.bearing_freq_multiplier ?? 50;
+                currentDiagConfig.bearing_amp_ratio = data.bearing_amp_ratio ?? 150;
+                currentDiagConfig.harmonic_tolerance_hz = data.harmonic_tolerance_hz ?? 30;
+                currentDiagConfig.peak_prominence_min = data.peak_prominence_min ?? 40;
+                currentDiagConfig.total_energy_threshold = data.total_energy_threshold ?? 80000000;
+                currentDiagConfig.harmonic_search_half_width_hz = data.harmonic_search_half_width_hz ?? 200;
+                currentDiagConfig.harmonic_search_min_hz = data.harmonic_search_min_hz ?? 400;
             }
 
             /* ── WiFi 配置结果反馈 ── */
@@ -1222,27 +1249,86 @@
             const cancelBtn = document.getElementById('sheetCancelBtn');
             const statusEl = document.getElementById('sheetStatus');
 
-            title.innerHTML = '<i class="fas fa-wave-square"></i> FFT 配置';
-            hint.textContent = '设定1X基频搜索范围，频率(Hz)=转速(RPM)/60';
+            title.innerHTML = '<i class="fas fa-wave-square"></i> 诊断参数配置';
+            hint.textContent = '适配不同水泵类型，修改后点击"应用全部配置"提交';
             statusEl.textContent = '';
             currentSheet = 'fft';
 
-            let rpmMinHz = (currentFFTConfig.rpm_min / 10).toFixed(1);
-            let rpmMaxHz = (currentFFTConfig.rpm_max / 10).toFixed(1);
+            const d = currentDiagConfig;
+            const rpmMinHz = (d.rpm_min / 10).toFixed(1);
+            const rpmMaxHz = (d.rpm_max / 10).toFixed(1);
+
             fields.innerHTML = `
+                <div class="section-label">━ 基频搜索范围 ━</div>
                 <div class="field">
-                    <label>1X 基频下限 (Hz)</label>
-                    <input type="number" id="fftRpmMin" placeholder="8.0" min="0.1" max="500" step="0.1" value="${rpmMinHz}">
-                    <span class="hint">当前: <b id="fftRpmMinCur">${rpmMinHz}</b> Hz (≈ <b id="fftRpmMinRPM">${Math.round(rpmMinHz * 60)}</b> RPM)</span>
+                    <label>1X基频下限 (Hz)</label>
+                    <input type="number" id="fftRpmMin" placeholder="8.0" min="0.1" max="200" step="0.1" value="${rpmMinHz}">
+                    <span class="hint">当前: <b id="fftRpmMinCur">${rpmMinHz}</b> Hz (≈ <b id="fftRpmMinRPM">${Math.round(rpmMinHz*60)}</b> RPM)</span>
                 </div>
                 <div class="field">
-                    <label>1X 基频上限 (Hz)</label>
-                    <input type="number" id="fftRpmMax" placeholder="120.0" min="0.1" max="500" step="0.1" value="${rpmMaxHz}">
-                    <span class="hint">当前: <b id="fftRpmMaxCur">${rpmMaxHz}</b> Hz (≈ <b id="fftRpmMaxRPM">${Math.round(rpmMaxHz * 60)}</b> RPM)</span>
+                    <label>1X基频上限 (Hz)</label>
+                    <input type="number" id="fftRpmMax" placeholder="120.0" min="0.1" max="200" step="0.1" value="${rpmMaxHz}">
+                    <span class="hint">当前: <b id="fftRpmMaxCur">${rpmMaxHz}</b> Hz (≈ <b id="fftRpmMaxRPM">${Math.round(rpmMaxHz*60)}</b> RPM)</span>
+                </div>
+
+                <div class="section-label">━ 故障判断阈值 ━</div>
+                <div class="field">
+                    <label>汽蚀比值 (>此值触发)</label>
+                    <input type="number" id="diagCav" placeholder="0.300" min="0.050" max="0.950" step="0.001" value="${(d.cavitation_hf_ratio/1000).toFixed(3)}">
+                    <span class="hint">非谐波能量占比，默认 0.300</span>
+                </div>
+                <div class="field">
+                    <label>不对中2X/1X比值 (>触发)</label>
+                    <input type="number" id="diagMis" placeholder="0.70" min="0.10" max="5.00" step="0.01" value="${(d.misalignment_2x1x_ratio/100).toFixed(2)}">
+                    <span class="hint">2X/1X超过此值判断为不对中，默认 0.70</span>
+                </div>
+                <div class="field">
+                    <label>不平衡2X/1X上限 (<触发)</label>
+                    <input type="number" id="diagImb" placeholder="0.25" min="0.05" max="2.00" step="0.01" value="${(d.imbalance_2x1x_max/100).toFixed(2)}">
+                    <span class="hint">2X/1X低于此值判断为不平衡，默认 0.25</span>
+                </div>
+                <div class="field">
+                    <label>总能量底噪阈值</label>
+                    <input type="number" id="diagTE" placeholder="80000000" min="1000000" max="500000000" step="1000000" value="${d.total_energy_threshold}">
+                    <span class="hint">低于此值视为静止/噪声，默认 80,000,000</span>
+                </div>
+
+                <div class="section-label">━ 轴承检测参数 ━</div>
+                <div class="field">
+                    <label>轴承频率倍数 (×1X)</label>
+                    <input type="number" id="diagBmul" placeholder="5.0" min="1.0" max="20.0" step="0.1" value="${(d.bearing_freq_multiplier/10).toFixed(1)}">
+                    <span class="hint">轴承搜索起始=1X×N，默认 5.0</span>
+                </div>
+                <div class="field">
+                    <label>轴承幅度比 (×1X峰)</label>
+                    <input type="number" id="diagBamp" placeholder="0.150" min="0.050" max="1.000" step="0.001" value="${(d.bearing_amp_ratio/1000).toFixed(3)}">
+                    <span class="hint">轴承峰>1X峰×此比例时触发，默认 0.150</span>
+                </div>
+                <div class="field">
+                    <label>谐波容差 (Hz)</label>
+                    <input type="number" id="diagHtol" placeholder="3.0" min="0.5" max="20.0" step="0.1" value="${(d.harmonic_tolerance_hz/10).toFixed(1)}">
+                    <span class="hint">谐波匹配频率容差，默认 3.0 Hz</span>
+                </div>
+                <div class="field">
+                    <label>峰值显著性 (×均值)</label>
+                    <input type="number" id="diagPpro" placeholder="4.0" min="1.0" max="20.0" step="0.1" value="${(d.peak_prominence_min/10).toFixed(1)}">
+                    <span class="hint">1X峰必须>频谱均值×N，默认 4.0</span>
+                </div>
+
+                <div class="section-label">━ 高级参数 ━</div>
+                <div class="field">
+                    <label>2X搜索半宽 (Hz)</label>
+                    <input type="number" id="diagHhalf" placeholder="20.0" min="2.0" max="60.0" step="0.1" value="${(d.harmonic_search_half_width_hz/10).toFixed(1)}">
+                    <span class="hint">2X谐波搜索窗口半宽，默认 20.0 Hz</span>
+                </div>
+                <div class="field">
+                    <label>2X搜索下限 (Hz)</label>
+                    <input type="number" id="diagHmin" placeholder="40.0" min="5.0" max="200.0" step="0.1" value="${(d.harmonic_search_min_hz/10).toFixed(1)}">
+                    <span class="hint">2X搜索频率下限保护，默认 40.0 Hz</span>
                 </div>
             `;
             submitBtn.style.display = 'block';
-            submitBtn.textContent = '应用FFT配置';
+            submitBtn.textContent = '应用全部配置';
             submitBtn.onclick = submitFFTConfig;
             cancelBtn.textContent = '返回';
             cancelBtn.onclick = openSettingsMenu;
@@ -1320,29 +1406,77 @@
                 statusEl.textContent = '❌ MQTT未连接';
                 statusEl.style.color = '#ef4444'; return;
             }
+
+            /* ── 页1: 基频范围 ── */
             const rpmMinHz = parseFloat(document.getElementById('fftRpmMin').value);
             const rpmMaxHz = parseFloat(document.getElementById('fftRpmMax').value);
-
-            if (isNaN(rpmMinHz) || rpmMinHz < 0.1 || rpmMinHz > 500) {
-                statusEl.textContent = '⚠️ 1X下限范围: 0.1 ~ 500 Hz';
-                statusEl.style.color = '#f59e0b'; return;
+            if (isNaN(rpmMinHz) || rpmMinHz < 0.1 || rpmMinHz > 200) {
+                statusEl.textContent = '⚠️ 基频下限范围: 0.1 ~ 200 Hz'; statusEl.style.color = '#f59e0b'; return;
             }
-            if (isNaN(rpmMaxHz) || rpmMaxHz < 0.1 || rpmMaxHz > 500) {
-                statusEl.textContent = '⚠️ 1X上限范围: 0.1 ~ 500 Hz';
-                statusEl.style.color = '#f59e0b'; return;
+            if (isNaN(rpmMaxHz) || rpmMaxHz < 0.1 || rpmMaxHz > 200) {
+                statusEl.textContent = '⚠️ 基频上限范围: 0.1 ~ 200 Hz'; statusEl.style.color = '#f59e0b'; return;
             }
             if (rpmMinHz >= rpmMaxHz) {
-                statusEl.textContent = '⚠️ 下限必须小于上限';
-                statusEl.style.color = '#f59e0b'; return;
+                statusEl.textContent = '⚠️ 下限必须小于上限'; statusEl.style.color = '#f59e0b'; return;
             }
 
-            const rpm_min_raw = Math.round(rpmMinHz * 10);
-            const rpm_max_raw = Math.round(rpmMaxHz * 10);
-            const payload = JSON.stringify({ rpm_1x_min_hz: rpm_min_raw, rpm_1x_max_hz: rpm_max_raw });
+            /* ── 页2: 故障判断阈值 ── */
+            const cavRaw = parseFloat(document.getElementById('diagCav').value);
+            const misRaw = parseFloat(document.getElementById('diagMis').value);
+            const imbRaw = parseFloat(document.getElementById('diagImb').value);
+            const teRaw  = parseFloat(document.getElementById('diagTE').value);
+
+            /* ── 页3: 轴承检测 ── */
+            const bmulRaw = parseFloat(document.getElementById('diagBmul').value);
+            const bampRaw = parseFloat(document.getElementById('diagBamp').value);
+            const htolRaw = parseFloat(document.getElementById('diagHtol').value);
+            const pproRaw = parseFloat(document.getElementById('diagPpro').value);
+
+            /* ── 页4: 高级参数 ── */
+            const hhalfRaw = parseFloat(document.getElementById('diagHhalf').value);
+            const hminRaw  = parseFloat(document.getElementById('diagHmin').value);
+
+            /* 范围校验 */
+            if (isNaN(cavRaw) || cavRaw < 0.05 || cavRaw > 0.95) {
+                statusEl.textContent = '⚠️ 汽蚀比值范围: 0.050 ~ 0.950'; statusEl.style.color = '#f59e0b'; return; }
+            if (isNaN(misRaw) || misRaw < 0.10 || misRaw > 5.00) {
+                statusEl.textContent = '⚠️ 不对中比范围: 0.10 ~ 5.00'; statusEl.style.color = '#f59e0b'; return; }
+            if (isNaN(imbRaw) || imbRaw < 0.05 || imbRaw > 2.00) {
+                statusEl.textContent = '⚠️ 不平衡比范围: 0.05 ~ 2.00'; statusEl.style.color = '#f59e0b'; return; }
+            if (isNaN(teRaw) || teRaw < 1000000 || teRaw > 500000000) {
+                statusEl.textContent = '⚠️ 底噪阈值范围: 1,000,000 ~ 500,000,000'; statusEl.style.color = '#f59e0b'; return; }
+            if (isNaN(bmulRaw) || bmulRaw < 1.0 || bmulRaw > 20.0) {
+                statusEl.textContent = '⚠️ 轴承倍数范围: 1.0 ~ 20.0'; statusEl.style.color = '#f59e0b'; return; }
+            if (isNaN(bampRaw) || bampRaw < 0.05 || bampRaw > 1.00) {
+                statusEl.textContent = '⚠️ 轴承幅比范围: 0.050 ~ 1.000'; statusEl.style.color = '#f59e0b'; return; }
+            if (isNaN(htolRaw) || htolRaw < 0.5 || htolRaw > 20.0) {
+                statusEl.textContent = '⚠️ 谐波容差范围: 0.5 ~ 20.0 Hz'; statusEl.style.color = '#f59e0b'; return; }
+            if (isNaN(pproRaw) || pproRaw < 1.0 || pproRaw > 20.0) {
+                statusEl.textContent = '⚠️ 峰值显著性范围: 1.0 ~ 20.0'; statusEl.style.color = '#f59e0b'; return; }
+            if (isNaN(hhalfRaw) || hhalfRaw < 2.0 || hhalfRaw > 60.0) {
+                statusEl.textContent = '⚠️ 2X搜索半宽范围: 2.0 ~ 60.0 Hz'; statusEl.style.color = '#f59e0b'; return; }
+            if (isNaN(hminRaw) || hminRaw < 5.0 || hminRaw > 200.0) {
+                statusEl.textContent = '⚠️ 2X搜索下限范围: 5.0 ~ 200.0 Hz'; statusEl.style.color = '#f59e0b'; return; }
+
+            /* 编码为 uint16_t 格式 (×10/×100/×1000) */
+            const payload = JSON.stringify({
+                rpm_1x_min_hz: Math.round(rpmMinHz * 10),
+                rpm_1x_max_hz: Math.round(rpmMaxHz * 10),
+                cavitation_hf_ratio: Math.round(cavRaw * 1000),
+                misalignment_2x1x_ratio: Math.round(misRaw * 100),
+                imbalance_2x1x_max: Math.round(imbRaw * 100),
+                bearing_freq_multiplier: Math.round(bmulRaw * 10),
+                bearing_amp_ratio: Math.round(bampRaw * 1000),
+                harmonic_tolerance_hz: Math.round(htolRaw * 10),
+                peak_prominence_min: Math.round(pproRaw * 10),
+                total_energy_threshold: Math.round(teRaw),
+                harmonic_search_half_width_hz: Math.round(hhalfRaw * 10),
+                harmonic_search_min_hz: Math.round(hminRaw * 10)
+            });
 
             mqttClient.publish(THRESHOLD_TOPIC, payload, { qos: 1 }, (err) => {
                 if (err) { statusEl.textContent = '❌ 发送失败: ' + err.message; statusEl.style.color = '#ef4444'; }
-                else { statusEl.textContent = '✅ FFT配置已发送'; statusEl.style.color = '#10b981'; }
+                else { statusEl.textContent = '✅ 全部诊断配置已发送'; statusEl.style.color = '#10b981'; }
             });
         }
 
