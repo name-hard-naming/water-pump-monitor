@@ -305,8 +305,8 @@ void spi_sender_send_fft_chunk(uint8_t chunk_id, uint8_t total_chunks,
 /**
  * @brief 通过 SPI 发送 WiFi 配置帧到联网端
  *
- * 帧格式 (44 字节):
- *   head(0xA55A) | total_len(1B) | seq(0xFF) | payload(38B) | tail(0x5AA5)
+ * 帧格式 (64 字节):
+ *   head(0xA55A) | total_len(1B) | seq(0xFF) | payload(49B) | spare(9B) | tail(0x5AA5)
  *
  * 联网端收到后立即在当前 SPI 响应中返回确认 (cmd=0x10 表示已收到)，
  * 实际的 WiFi 连接结果将在后续 SPI 通信中通过 cmd=0x10/0x11/0x12 返回。

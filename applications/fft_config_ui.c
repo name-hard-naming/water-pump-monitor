@@ -498,7 +498,7 @@ void fft_config_ui_show(void)
 {
     if (!g_page) return;
 
-    /* 只加载首页。其他页在 do_submit() 中懒加载（空 textarea = 保持当前值） */
+    /* 只加载首页。其他页在翻页时懒加载（空 textarea = 保持当前值） */
     switch_to_page(0);
     lv_obj_clear_flag(g_page, LV_OBJ_FLAG_HIDDEN);
     rt_kprintf("[DIAG-UI] Page shown\n");

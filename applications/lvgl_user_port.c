@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * PUMP-1 LVGL 显示模块
- *  - 正常运行：4标签页仪表盘（状态/振动/温电/FFT） + 底部常驻栏
+ *  - 正常运行：4标签页仪表盘（状态/振动/温电/频谱） + 底部常驻栏
  *  - 报警状态：强制切回"状态"标签页 + 红底 + 报警原因
  *  - 主线程与 LVGL 线程通过互斥锁 + 共享结构体通信
  */
@@ -548,7 +548,7 @@ static void create_tab_vib(void)
     lv_obj_set_style_text_color(vib_z_val, lv_color_hex(0x4488FF), 0);
     lv_obj_align_to(vib_z_val, vib_z_pfx, LV_ALIGN_OUT_RIGHT_MID, 2, 0);
 
-    /* 三轴折线图（范围 ±4000 mg，覆盖 ±8g 量程） */
+    /* 三轴折线图（范围 ±4000 mg，覆盖 ±4g 量程，8g 传感器仅用一半） */
     g_chart_vib = lv_chart_create(p);
     lv_obj_set_size(g_chart_vib, 185, 170);
     lv_obj_align(g_chart_vib, LV_ALIGN_TOP_LEFT, 35, 24);

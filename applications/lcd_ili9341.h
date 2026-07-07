@@ -39,7 +39,7 @@ extern "C"
 #define LCD_RES_SET rt_pin_write(PKG_ILI_9341_RES_PIN, PIN_HIGH)
 #define LCD_CS_CLR  rt_pin_write(PKG_ILI_9341_CS_PIN, PIN_LOW)   // 新增 CS 拉低
 #define LCD_CS_SET  rt_pin_write(PKG_ILI_9341_CS_PIN, PIN_HIGH)   // 新增 CS 拉高
-#define LCD_BLK_CLR rt_pin_write(PKG_ILI_9341_BLK_PIN, PIN_HIGH)  // 开背光（高电平）
+#define LCD_BLK_CLR rt_pin_write(PKG_ILI_9341_BLK_PIN, PIN_HIGH)  // 开背光（高电平使能；CLR 命名为历史原因，实为置高）
 #define DELAY       rt_thread_mdelay
 
 /* 颜色定义 */

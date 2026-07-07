@@ -19,7 +19,7 @@
 #define ALARM_RELAY_PIN     GET_PIN(F, 3)   // 继电器控制引脚
 
 /* ---------- 蜂鸣器 PWM 引脚定义 ---------- */
-#define BUZZER_PWM_DEVICE   "pwm2"          // 使用的 PWM 设备名称（如 pwm3 对应 TIM3）
+#define BUZZER_PWM_DEVICE   "pwm2"          // 使用的 PWM 设备名称（pwm2 对应 TIM2 通道1）
 #define BUZZER_PWM_CHANNEL  1              // PWM 通道号
 #define BUZZER_PWM_FREQ     3000           // 蜂鸣器频率 3kHz
 

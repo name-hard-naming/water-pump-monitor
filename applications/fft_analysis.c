@@ -155,7 +155,7 @@ static pump_fault_type_t classify_fault(const float32_t *mag, uint32_t bins)
     float peak1_freq = peak1_bin * FREQ_RESOLUTION;
     float tol = g_diag_config.harmonic_tolerance_hz;
 
-    /* ── 信号质量检查 ── */
+    /* ── 2. 信号质量检查 ── */
     {
         float avg_mag = 0.0f;
         for (uint32_t i = 1; i < bins; i++) avg_mag += mag[i];

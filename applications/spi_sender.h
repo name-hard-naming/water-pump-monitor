@@ -67,9 +67,9 @@ typedef struct __attribute__((packed))
 
 /* ==================== FFT 频谱分片帧 (64 字节, packed) ==================== */
 /*
- * 主控端通过 SPI 交替发送传感器帧 (0xAA55) 和 FFT 频谱帧 (0xA55B)。
+ * 主控端通过 SPI 8 周期轮转发送三种帧:
+ *   传感器帧 (0xAA55) 占 4/8, FFT 频谱帧 (0xA55B) 占 3/8, 诊断配置帧 (0xA55C) 占 1/8。
  * 每帧携带 30 个 uint16_t bin，4 帧完成 120 bin 全频谱传输。
- * 交替速率 25 Hz → 全频谱每 160 ms 刷新（SPI 50Hz × 1:1 交替）。
  */
 #define FRAME_HEAD_FFT_SPECTRUM  0xA55B
 #define FFT_SPECTRUM_CHUNK_BINS  30
@@ -86,9 +86,9 @@ typedef struct __attribute__((packed))
 /* ==================== 从机→主控 控制帧 (64 字节, packed) ==================== */
 typedef struct __attribute__((packed))
 {
-    uint16_t head;          /* 0xAA55                       — 偏移 0 */
+    uint16_t head;          /* 0x55AA（从机→主控）          — 偏移 0 */
     uint8_t  cmd;           /* 0x01=启动, 0x00=停止, 0x10-12=WiFi结果 — 偏移 2 */
-    uint8_t  sub_cmd;       /* 0x00=无, 0x20=阈值更新, 0x21=FFT配置更新 — 偏移 3 */
+    uint8_t  sub_cmd;       /* 0x00=无, 0x20=阈值更新, 0x21=FFT配置更新, 0x22=全部诊断配置更新 — 偏移 3 */
     uint32_t vib_threshold; /* 网页端设定的振动阈值            — 偏移 4 */
     int16_t  cur_threshold; /* 网页端设定的电流阈值 (mA)       — 偏移 8 */
     int32_t  temp_threshold;/* 网页端设定的温度阈值 (0.1°C)    — 偏移 10 */
@@ -96,7 +96,7 @@ typedef struct __attribute__((packed))
     uint16_t rpm_1x_max_hz;  /* 网页端设定的FFT 1X上限 (×10 Hz) — 偏移 16 */
     uint8_t  reserve[35];   /* 填充                          — 偏移 18 */
     uint8_t  spare[9];      /* 扩展至 64 字节                 — 偏移 53 */
-    uint16_t tail;          /* 0x55AA                       — 偏移 62 */
+    uint16_t tail;          /* 0xAA55（从机→主控）          — 偏移 62 */
 } slave_ctrl_frame_t;       /* 总计 64 字节 */
 
 /* ==================== WiFi 配置帧 (64 字节, packed) ==================== */
@@ -142,7 +142,7 @@ typedef struct __attribute__((packed))
     uint8_t  diag_config_modified;      /* 1=配置已被用户修改       — 偏移 28 */
     uint8_t  spare[31];                 /* 预留                     — 偏移 29 */
     uint16_t tail;                      /* 0x55AA                  — 偏移 60 */
-} diag_config_frame_t;                  /* 总计 64 字节 (2+26+4+1+29+2=64) */
+} diag_config_frame_t;                  /* 总计 62 字节 (2+22+4+1+31+2=62), send_frame 发 64 字节（spare 填充至 64） */
 
 /* 在 slave_ctrl_frame_t 中复用 offset 4-29 传输全部诊断配置
  * (sub_cmd=0x22 时): 字段顺序与 diag_config_frame_t offset 2-27 一致
@@ -203,6 +203,7 @@ int spi_sender_init(void);
  * @param  recv_temp_thr    输出: 网页端设定的温度阈值 (sub_cmd=0x20时有效)
  * @param  recv_rpm_min     输出: 网页端设定的FFT 1X下限 (sub_cmd=0x21时有效)
  * @param  recv_rpm_max     输出: 网页端设定的FFT 1X上限 (sub_cmd=0x21时有效)
+ * @param  recv_diag        输出: 网页端全部诊断配置 (sub_cmd=0x22时有效)
  */
 void spi_sender_send_full(int16_t ax, int16_t ay, int16_t az,
                           uint32_t sq_sum,
@@ -243,6 +244,7 @@ void spi_sender_send_full(int16_t ax, int16_t ay, int16_t az,
  * @param  recv_temp_thr 输出: 网页端设定的温度阈值 (sub_cmd=0x20时有效)
  * @param  recv_rpm_min  输出: 网页端设定的FFT 1X下限 (sub_cmd=0x21时有效)
  * @param  recv_rpm_max  输出: 网页端设定的FFT 1X上限 (sub_cmd=0x21时有效)
+ * @param  recv_diag     输出: 网页端全部诊断配置 (sub_cmd=0x22时有效)
  */
 void spi_sender_send_fft_chunk(uint8_t chunk_id, uint8_t total_chunks,
                                 const uint16_t *bins, uint16_t bin_count,
@@ -261,7 +263,9 @@ void spi_sender_send_fft_chunk(uint8_t chunk_id, uint8_t total_chunks,
  *
  * @param  ssid      WiFi 名称 (null-terminated, 最长 32 字符)
  * @param  password  WiFi 密码 (null-terminated, 最长 32 字符)
- * @return RT_EOK=帧已成功发送, -RT_ERROR=SPI 传输失败, -RT_EINVAL=参数格式错误
+ * @return RT_EOK=帧已发送(无即时结果), WIFI_RESULT_OK(0x10)=连接成功,
+ *         WIFI_RESULT_AUTH_FAIL(0x11)=认证失败, WIFI_RESULT_BAD_FORMAT(0x12)=格式错误,
+ *         -RT_EINVAL=参数错误, -RT_ERROR=SPI传输失败
  */
 int spi_sender_send_wifi_config(const char *ssid, const char *password);
 

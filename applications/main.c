@@ -34,8 +34,8 @@
 
 /* ==================== 报警阈值宏定义 ==================== */
 #define VIB_ALARM_THRESHOLD     30000000   /* 振动加速度平方和 (x²+y²+z²)，超过触发 */
-#define TEMP_ALARM_THRESHOLD    380        /* 温度 0.1°C (250=25.0°C)，超过触发 */
-#define CUR_ALARM_THRESHOLD     200       /* 电流 mA (1500=1.5A)，低于或等于触发 */
+#define TEMP_ALARM_THRESHOLD    380        /* 温度 0.1°C (默认 38.0°C)，超过触发 */
+#define CUR_ALARM_THRESHOLD     200       /* 电流 mA (默认 200mA=0.2A)，低于或等于触发 */
 
 /* 温度传感器数据过滤（防止 OneWire 时序被抢占导致的毛刺） */
 #define TEMP_MAX_DELTA          100        /* 两次采样间最大允许变化 10.0°C（0.1°C单位） */
@@ -64,7 +64,7 @@
 
 /* 空转重试循环参数 */
 #define RESTART_DELAY_CYCLES     6        /* 停泵等待 3s（6 × 500ms） */
-#define RESTART_GRACE_CYCLES     6        /* 冷却期 2s（4 × 500ms），结束后判定空转 */
+#define RESTART_GRACE_CYCLES     6        /* 冷却期 3s（6 × 500ms），结束后判定空转 */
 #define VIB_SPI_LCD_INTERVAL     10       /* 振动线程每 10 次采样做一次 SPI+LCD（200ms） */
 #define ALARM_MIN_HOLD_TICKS     (RT_TICK_PER_SECOND * 3)       /* 报警强制持续 3s，防停泵后振动未完全衰减就解警 → 重启 → 再报警振荡 */
 #define POST_CLEAR_GRACE_TICKS   (RT_TICK_PER_SECOND * 3)       /* 解警后 3s 内不触发空转，等电流爬升并稳定 */
@@ -115,7 +115,7 @@ static struct
     uint16_t fault_cnt_imbalance;     /* 不平衡 次数 */
     uint16_t fault_cnt_misalignment;  /* 不对中 次数 */
     uint16_t fault_cnt_cavitation;    /* 汽蚀 次数 */
-    uint16_t fault_cnt_dryrun;        /* [废弃] 空转（INA219线程负责） */
+    uint16_t fault_cnt_dryrun;        /* 空转次数（INA219线程写入） */
     uint16_t fault_cnt_bearing;       /* 轴承故障 次数 */
 
     /* ── FFT 连续故障跟踪（vib_mon 写入，LCD 只读，用于维修建议显示/隐藏） ── */
@@ -188,8 +188,9 @@ static void trigger_alarm(void)
 }
 
 /*
- * 临时重启水泵以测试空转是否恢复（仅操作硬件，不改变 alarm_active 状态）。
- * 用于空转重试循环：停泵 3s → 通电 → 冷却期内检测电流。
+ * [已废弃] 临时重启水泵以测试空转是否恢复。
+ * 原用于空转重试循环：停泵 3s → 通电 → 冷却期内检测电流。
+ * 现已被 INA219 重试循环中直接调用 alarm_stop() 替代。
  */
 //static void restart_pump_for_test(void)
 //{
@@ -219,7 +220,7 @@ static void try_clear_alarm(void)
     if (g_sensor.alarm_active && !g_sensor.user_stop_request &&
         !g_sensor.vib_alarm && !g_sensor.temp_alarm && !g_sensor.cur_alarm) {
 
-        /* 强制报警区：触发后至少保持 ALARM_MIN_HOLD_TICKS（1s），
+        /* 强制报警区：触发后至少保持 ALARM_MIN_HOLD_TICKS（3s），
            防止"停泵→振动消失→立即解警→重启→空转误判"的恶性循环 */
         if (rt_tick_get() - g_sensor.alarm_trigger_tick >= ALARM_MIN_HOLD_TICKS) {
             g_sensor.alarm_active     = 0;
@@ -655,7 +656,7 @@ static void spi_communicate(void)
                         g_sensor.cur_alarm        = 0;
                         g_sensor.restart_delay    = 0;
                         g_sensor.grace            = 0;
-                        g_sensor.post_clear_tick  = rt_tick_get();  /* 解警后 4s 保护 */
+                        g_sensor.post_clear_tick  = rt_tick_get();  /* 解警后 3s 保护 */
                     }
                     rt_mutex_release(&g_sensor_mutex);
                 } else if (recv_cmd == 0x00) {
@@ -766,7 +767,7 @@ static void lcd_display_update(void)
     disp.fft_spectrum_fresh = 1;
     rt_mutex_release(&g_sensor_mutex);
 
-    /* 运行时间：sys tick 从 0 开始，除以 1000 即为秒数 */
+    /* 运行时间：tick 数转秒（依赖 RT_TICK_PER_SECOND，默认 1000） */
     disp.runtime_seconds = rt_tick_get() / RT_TICK_PER_SECOND;
 
     pump_display_update(&disp);
@@ -802,7 +803,7 @@ static void vib_monitor_thread_entry(void *parameter)
     int fft_collecting = 0;   /* 0=正常模式, 1=FFT采集中 */
     int fft_idx = 0;          /* 当前采集索引 */
 
-    /* I2C 连续失败退避阈值：超过此次数后加长延时避免死循环 */
+    /* I2C 连续失败退避：[已废弃] 当前统一用 1000ms 固定退避 */
   //  #define I2C_FAIL_BACKOFF     10
 
     /* 初始化 CMSIS-DSP FFT 引擎（默认诊断配置，适配 900~3600 RPM 通用水泵）
@@ -1199,7 +1200,7 @@ static void ina219_monitor_thread_entry(void *parameter)
          * 电路闭合条件：正常运行(alarm_active==0) 或 空转重试冷却期
          * (cur_alarm && grace>0，此时继电器吸合进行通电测试)。
          *
-         * 连续 2 次确认（1s 消抖），排除偶发 I2C 毛刺。 */
+         * 连续 2 次确认（500ms 消抖），排除偶发 I2C 毛刺。 */
         {
             int cur_ma_check = (int)((current < 0 ? -current : current) * 1000 + 0.5f);
             int circuit_closed = 0;
@@ -1515,6 +1516,8 @@ static void temp_monitor_thread_entry(void *parameter)
 
             /* 传感器故障后尝试解警（若其他传感器正常则清除全局报警） */
             try_clear_alarm();
+// [已废弃] 以下旧逻辑：故障时跳过后续处理直接 continue
+//            当前改为 temp = last_valid_temp 保留上次有效值继续执行
 //            spi_communicate();
 //            lcd_display_update();
 //            rt_thread_mdelay(TEMP_SAMPLE_PERIOD_MS);
@@ -1838,7 +1841,7 @@ INIT_BOARD_EXPORT(pump_early_assert_init);
  *   wdt_feed (pri 5,  500ms) — 独立喂狗，不访问任何外设，可抢占全部传感器线程
  *   vib_mon  (pri 8,  20ms)  — MPU6050 @ 50Hz + FFT 400Hz 突发采集
  *   ina_mon  (pri 9,  500ms) — INA219 电参数 + 空转重试循环 + SPI + LCD
- *   main     (pri 10)        — 初始化：system_hw_init() → start_watchdog() → create_threads()
+ *   main     (pri 10)        — 初始化：start_watchdog() → system_hw_init() → create_threads()
  *                               之后空循环（sleep 1s）
  *   temp_mon (pri 15, 1000ms)— DS18B20 @ 1Hz，超标 → trigger_alarm()
  *   LVGL     (pri 20)        — 独立 GUI 刷新

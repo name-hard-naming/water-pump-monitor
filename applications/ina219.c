@@ -81,7 +81,8 @@ rt_err_t ina219_init(struct ina219_device *dev, const char *i2c_bus_name, rt_uin
     res = ina219_write_reg(dev, INA219_REG_CONFIG, INA219_CONFIG_DEFAULT);
     if (res != RT_EOK) return res;
 
-    /* 验证配置是否写入成功 */
+    /* 验证配置是否写入成功（仅检查 CONFIG；CAL 寄存器为易失性，初始化后随时可能归零，
+     * 由调用方的运行时 CAL 验证覆盖，参见 main.c 中 INA219 线程的 CAL=0 检测逻辑） */
     res = ina219_read_reg(dev, INA219_REG_CONFIG, &config);
     if (res != RT_EOK) return res;
 
