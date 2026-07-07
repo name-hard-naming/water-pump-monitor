@@ -144,7 +144,8 @@ void spi_sender_send_full(int16_t ax, int16_t ay, int16_t az,
                           uint8_t *recv_cmd, uint8_t *recv_sub_cmd,
                           uint32_t *recv_vib_thr, int16_t *recv_cur_thr,
                           int32_t *recv_temp_thr,
-                          uint16_t *recv_rpm_min, uint16_t *recv_rpm_max)
+                          uint16_t *recv_rpm_min, uint16_t *recv_rpm_max,
+                          diag_config_frame_t *recv_diag)
 {
     /* ── 构建主控发送帧 ── */
     pump_frame_t frame;
@@ -214,6 +215,15 @@ void spi_sender_send_full(int16_t ax, int16_t ay, int16_t az,
                   recv.rpm_1x_min_hz / 10, recv.rpm_1x_min_hz % 10,
                   recv.rpm_1x_max_hz / 10, recv.rpm_1x_max_hz % 10);
         }
+        /* 网页端全部诊断配置更新 (sub_cmd=0x22) — 处理逻辑与 send_diag_config 一致 */
+        if (recv.sub_cmd == CMD_DIAG_CONFIG_UPDATE && recv_diag) {
+            memset(recv_diag, 0, sizeof(*recv_diag));
+            recv_diag->head = FRAME_HEAD_DIAG_CONFIG;
+            recv_diag->tail = 0x55AA;
+            recv_diag->diag_config_modified = 1;
+            memcpy((uint8_t *)recv_diag + 2, (uint8_t *)&recv + 4, 26);
+            LOG_D("Slave diag config update received");
+        }
         LOG_D("Slave response: cmd=0x%02X sub_cmd=0x%02X", recv.cmd, recv.sub_cmd);
     } else {
         if (recv.head != 0x55AA)
@@ -236,7 +246,8 @@ void spi_sender_send_fft_chunk(uint8_t chunk_id, uint8_t total_chunks,
                                 uint8_t *recv_cmd, uint8_t *recv_sub_cmd,
                                 uint32_t *recv_vib_thr, int16_t *recv_cur_thr,
                                 int32_t *recv_temp_thr,
-                                uint16_t *recv_rpm_min, uint16_t *recv_rpm_max)
+                                uint16_t *recv_rpm_min, uint16_t *recv_rpm_max,
+                                diag_config_frame_t *recv_diag)
 {
     fft_spectrum_frame_t frame;
     memset(&frame, 0, sizeof(frame));
@@ -276,6 +287,14 @@ void spi_sender_send_fft_chunk(uint8_t chunk_id, uint8_t total_chunks,
         if (recv.sub_cmd == CMD_FFT_CONFIG_UPDATE) {
             if (recv_rpm_min) *recv_rpm_min = recv.rpm_1x_min_hz;
             if (recv_rpm_max) *recv_rpm_max = recv.rpm_1x_max_hz;
+        }
+        /* 网页端全部诊断配置更新 (sub_cmd=0x22) */
+        if (recv.sub_cmd == CMD_DIAG_CONFIG_UPDATE && recv_diag) {
+            memset(recv_diag, 0, sizeof(*recv_diag));
+            recv_diag->head = FRAME_HEAD_DIAG_CONFIG;
+            recv_diag->tail = 0x55AA;
+            recv_diag->diag_config_modified = 1;
+            memcpy((uint8_t *)recv_diag + 2, (uint8_t *)&recv + 4, 26);
         }
     } else {
         *recv_cmd = 0xFF;
@@ -413,4 +432,69 @@ int spi_sender_send_wifi_config(const char *ssid, const char *password)
 
     LOG_I("WiFi config quick-poll: no immediate result (will arrive via async path)");
     return RT_EOK;
+}
+
+/**
+ * @brief  通过 SPI 发送诊断配置帧，并接收从机控制命令
+ *
+ * 帧头 0xA55C 与传感器帧 (0xAA55)、频谱帧 (0xA55B) 区分。
+ * 从机始终回复 slave_ctrl_frame_t（全双工），控制命令接收路径不受影响。
+ */
+void spi_sender_send_diag_config(const diag_config_frame_t *cfg,
+                                  uint8_t *recv_cmd, uint8_t *recv_sub_cmd,
+                                  uint32_t *recv_vib_thr, int16_t *recv_cur_thr,
+                                  int32_t *recv_temp_thr,
+                                  uint16_t *recv_rpm_min, uint16_t *recv_rpm_max,
+                                  diag_config_frame_t *recv_diag)
+{
+    /* ── 构建诊断配置帧 ── */
+    diag_config_frame_t frame;
+    if (cfg) {
+        memcpy(&frame, cfg, sizeof(frame));
+    } else {
+        memset(&frame, 0, sizeof(frame));
+    }
+    frame.head = FRAME_HEAD_DIAG_CONFIG;
+    frame.tail = 0x55AA;
+
+    /* ── 全双工传输 ── */
+    slave_ctrl_frame_t recv;
+    memset(&recv, 0, sizeof(recv));
+
+    if (send_frame(&frame, &recv) != RT_EOK) {
+        *recv_cmd = 0xFF;
+        if (recv_sub_cmd) *recv_sub_cmd = 0;
+        return;
+    }
+
+    /* ── 验证接收帧完整性 ── */
+    if (recv.head == 0x55AA && recv.tail == 0xAA55) {
+        *recv_cmd = recv.cmd;
+        if (recv_sub_cmd) *recv_sub_cmd = recv.sub_cmd;
+
+        if (recv.sub_cmd == CMD_THRESHOLD_UPDATE) {
+            if (recv_vib_thr)  *recv_vib_thr  = recv.vib_threshold;
+            if (recv_cur_thr)  *recv_cur_thr  = recv.cur_threshold;
+            if (recv_temp_thr) *recv_temp_thr = recv.temp_threshold;
+        }
+        if (recv.sub_cmd == CMD_FFT_CONFIG_UPDATE) {
+            if (recv_rpm_min) *recv_rpm_min = recv.rpm_1x_min_hz;
+            if (recv_rpm_max) *recv_rpm_max = recv.rpm_1x_max_hz;
+        }
+        /* 网页端全部诊断配置更新 (sub_cmd=0x22)
+         * — 26 字节配置参数从 recv offset 4 直接 memcpy 到 recv_diag offset 2
+         *   (两者字段布局一致，见 spi_sender.h 注释) */
+        if (recv.sub_cmd == CMD_DIAG_CONFIG_UPDATE && recv_diag) {
+            memset(recv_diag, 0, sizeof(*recv_diag));
+            recv_diag->head = FRAME_HEAD_DIAG_CONFIG;
+            recv_diag->tail = 0x55AA;
+            recv_diag->diag_config_modified = 1;
+            /* 26 字节: rpm_min/rpm_max + 10 个诊断参数 */
+            memcpy((uint8_t *)recv_diag + 2, (uint8_t *)&recv + 4, 26);
+            LOG_D("Slave diag config update received");
+        }
+    } else {
+        *recv_cmd = 0xFF;
+        if (recv_sub_cmd) *recv_sub_cmd = 0;
+    }
 }

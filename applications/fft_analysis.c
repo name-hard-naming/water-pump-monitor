@@ -278,6 +278,30 @@ void fft_analysis_update_rpm_range(float rpm_1x_min_hz, float rpm_1x_max_hz)
     g_diag_config.rpm_1x_max_hz = rpm_1x_max_hz;
 }
 
+void fft_analysis_update_config(const pump_diag_config_t *config)
+{
+    if (config) {
+        g_diag_config = *config;
+    } else {
+        pump_diag_config_t defaults = PUMP_DIAG_CONFIG_DEFAULT;
+        g_diag_config = defaults;
+    }
+    LOG_I("[FFT] Diag config updated: rpm_1x=%.1f-%.1fHz, cav=%.3f, mis=%.2f, imb=%.2f,"
+          " bearing_mul=%.1f, bearing_amp=%.3f, harm_tol=%.1fHz, peak_prom=%.1f,"
+          " total_e=%.0f, harm_half=%.1fHz, harm_min=%.1fHz",
+          (double)g_diag_config.rpm_1x_min_hz, (double)g_diag_config.rpm_1x_max_hz,
+          (double)g_diag_config.cavitation_hf_ratio,
+          (double)g_diag_config.misalignment_2x1x_ratio,
+          (double)g_diag_config.imbalance_2x1x_max,
+          (double)g_diag_config.bearing_freq_multiplier,
+          (double)g_diag_config.bearing_amp_ratio,
+          (double)g_diag_config.harmonic_tolerance_hz,
+          (double)g_diag_config.peak_prominence_min,
+          (double)g_diag_config.total_energy_threshold,
+          (double)g_diag_config.harmonic_search_half_width_hz,
+          (double)g_diag_config.harmonic_search_min_hz);
+}
+
 pump_fault_type_t fft_analyze(const float32_t *samples_x,
                               const float32_t *samples_y,
                               const float32_t *samples_z,

@@ -79,6 +79,12 @@ pump_fault_type_t fft_analyze(const float32_t *samples_x,
 const char *fft_fault_name(pump_fault_type_t fault);
 void fft_analysis_update_rpm_range(float rpm_1x_min_hz, float rpm_1x_max_hz);
 
+/**
+ * @brief 运行时更新全部诊断配置参数（适配不同水泵类型）
+ * @param config 新的诊断配置，传入 NULL 则恢复默认值
+ */
+void fft_analysis_update_config(const pump_diag_config_t *config);
+
 const float32_t *fft_get_spectrum(void);
 float fft_get_last_rpm(void);
 pump_fault_type_t fft_get_last_fault(void);

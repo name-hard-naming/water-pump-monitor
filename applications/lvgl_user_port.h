@@ -55,6 +55,17 @@ struct pump_display_data {
     uint16_t fft_rpm_1x_min_hz;       /* FFT 1X基频搜索下限 (×10, Hz) */
     uint16_t fft_rpm_1x_max_hz;       /* FFT 1X基频搜索上限 (×10, Hz) */
     uint8_t  fft_config_modified;     /* 1=FFT配置已被用户修改 */
+    /* ── 扩展诊断参数 ── */
+    uint16_t fft_cavitation_hf_ratio;        /* 汽蚀比值 (×1000) */
+    uint16_t fft_misalignment_2x1x_ratio;    /* 不对中2X/1X (×100) */
+    uint16_t fft_imbalance_2x1x_max;         /* 不平衡2X/1X上限 (×100) */
+    uint16_t fft_bearing_freq_multiplier;    /* 轴承频率倍数 (×10) */
+    uint16_t fft_bearing_amp_ratio;          /* 轴承幅度比 (×1000) */
+    uint16_t fft_harmonic_tolerance_hz;      /* 谐波容差 (×10 Hz) */
+    uint16_t fft_peak_prominence_min;        /* 峰值显著性 (×10) */
+    uint32_t fft_total_energy_threshold;     /* 总能量底噪 (raw float) */
+    uint16_t fft_harmonic_search_half_width_hz; /* 2X搜索半宽 (×10 Hz) */
+    uint16_t fft_harmonic_search_min_hz;         /* 2X搜索下限 (×10 Hz) */
 
     /* ── FFT 实时频谱数据（vib_mon 写入，LVGL 线程只读，~120 bins 下采样） ── */
 #define FFT_DISPLAY_BINS  120
@@ -79,5 +90,6 @@ void lcd_request_start(void);
 void lcd_request_stop(void);
 void lcd_set_thresholds(uint32_t vib, int16_t cur, int32_t temp);
 void lcd_set_fft_config(uint16_t rpm_min, uint16_t rpm_max);
+void lcd_set_diag_config(const struct pump_display_data *diag);
 
 #endif /* APPLICATIONS_LVGL_USER_PORT_H_ */

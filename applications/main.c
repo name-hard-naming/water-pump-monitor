@@ -138,6 +138,17 @@ static struct
     uint16_t fft_rpm_1x_min_hz;       /* FFT 1X基频搜索下限 (×10, Hz) */
     uint16_t fft_rpm_1x_max_hz;       /* FFT 1X基频搜索上限 (×10, Hz) */
     uint8_t  fft_config_modified;     /* 1=FFT配置已被用户修改 */
+    /* ── 扩展诊断参数（全部 pump_diag_config_t 可修改字段）── */
+    uint16_t fft_cavitation_hf_ratio;        /* 汽蚀比值 (×1000) */
+    uint16_t fft_misalignment_2x1x_ratio;    /* 不对中2X/1X (×100) */
+    uint16_t fft_imbalance_2x1x_max;         /* 不平衡2X/1X上限 (×100) */
+    uint16_t fft_bearing_freq_multiplier;    /* 轴承频率倍数 (×10) */
+    uint16_t fft_bearing_amp_ratio;          /* 轴承幅度比 (×1000) */
+    uint16_t fft_harmonic_tolerance_hz;      /* 谐波容差 (×10 Hz) */
+    uint16_t fft_peak_prominence_min;        /* 峰值显著性 (×10) */
+    uint32_t fft_total_energy_threshold;     /* 总能量底噪 (raw float) */
+    uint16_t fft_harmonic_search_half_width_hz; /* 2X搜索半宽 (×10 Hz) */
+    uint16_t fft_harmonic_search_min_hz;         /* 2X搜索下限 (×10 Hz) */
 
     /* ── FFT 实时频谱（vib_mon 写入，LCD 只读，下采样 256→120 bins） ── */
     uint16_t fft_spectrum[FFT_DISPLAY_BINS];
@@ -336,6 +347,52 @@ void lcd_set_fft_config(uint16_t rpm_min, uint16_t rpm_max)
                rpm_min / 10, rpm_min % 10, rpm_max / 10, rpm_max % 10);
 }
 
+/*
+ * LCD 诊断配置页回调：更新全部 pump_diag_config_t 参数。
+ * 参数通过 pump_display_data 结构体传入（由 fft_config_ui 写入后调用）。
+ */
+void lcd_set_diag_config(const struct pump_display_data *diag)
+{
+    rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+
+    g_sensor.fft_rpm_1x_min_hz               = diag->fft_rpm_1x_min_hz;
+    g_sensor.fft_rpm_1x_max_hz               = diag->fft_rpm_1x_max_hz;
+    g_sensor.fft_cavitation_hf_ratio         = diag->fft_cavitation_hf_ratio;
+    g_sensor.fft_misalignment_2x1x_ratio     = diag->fft_misalignment_2x1x_ratio;
+    g_sensor.fft_imbalance_2x1x_max          = diag->fft_imbalance_2x1x_max;
+    g_sensor.fft_bearing_freq_multiplier     = diag->fft_bearing_freq_multiplier;
+    g_sensor.fft_bearing_amp_ratio           = diag->fft_bearing_amp_ratio;
+    g_sensor.fft_harmonic_tolerance_hz       = diag->fft_harmonic_tolerance_hz;
+    g_sensor.fft_peak_prominence_min         = diag->fft_peak_prominence_min;
+    g_sensor.fft_total_energy_threshold      = diag->fft_total_energy_threshold;
+    g_sensor.fft_harmonic_search_half_width_hz = diag->fft_harmonic_search_half_width_hz;
+    g_sensor.fft_harmonic_search_min_hz       = diag->fft_harmonic_search_min_hz;
+    g_sensor.fft_config_modified              = 1;
+
+    rt_mutex_release(&g_sensor_mutex);
+
+    /* 构建 pump_diag_config_t 并运行时更新 FFT 诊断模块 */
+    pump_diag_config_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.fft_size   = FFT_SIZE;
+    cfg.sample_rate_hz = SAMPLE_RATE_HZ;
+    cfg.rpm_1x_min_hz  = (float)diag->fft_rpm_1x_min_hz / 10.0f;
+    cfg.rpm_1x_max_hz  = (float)diag->fft_rpm_1x_max_hz / 10.0f;
+    cfg.cavitation_hf_ratio      = (float)diag->fft_cavitation_hf_ratio / 1000.0f;
+    cfg.misalignment_2x1x_ratio  = (float)diag->fft_misalignment_2x1x_ratio / 100.0f;
+    cfg.imbalance_2x1x_max       = (float)diag->fft_imbalance_2x1x_max / 100.0f;
+    cfg.bearing_freq_multiplier  = (float)diag->fft_bearing_freq_multiplier / 10.0f;
+    cfg.bearing_amp_ratio        = (float)diag->fft_bearing_amp_ratio / 1000.0f;
+    cfg.harmonic_tolerance_hz    = (float)diag->fft_harmonic_tolerance_hz / 10.0f;
+    cfg.peak_prominence_min      = (float)diag->fft_peak_prominence_min / 10.0f;
+    cfg.total_energy_threshold   = (float)diag->fft_total_energy_threshold;
+    cfg.harmonic_search_half_width_hz = (float)diag->fft_harmonic_search_half_width_hz / 10.0f;
+    cfg.harmonic_search_min_hz        = (float)diag->fft_harmonic_search_min_hz / 10.0f;
+    fft_analysis_update_config(&cfg);
+
+    rt_kprintf("[DIAG-CFG] LCD set: all 12 params updated\n");
+}
+
 /* ==================== SPI 通信（各传感器线程调用，SPI 互斥锁保护） ==================== */
 static void spi_communicate(void)
 {
@@ -361,6 +418,8 @@ static void spi_communicate(void)
     int32_t  recv_temp_thr = 0;
     uint16_t recv_rpm_min = 0;
     uint16_t recv_rpm_max = 0;
+    diag_config_frame_t recv_diag;
+    memset(&recv_diag, 0, sizeof(recv_diag));
     uint32_t sq;
 
     /* ── 从共享状态读取传感器数据 ── */
@@ -388,6 +447,22 @@ static void spi_communicate(void)
     uint8_t  suggestion   = g_sensor.suggestion_fault;
     uint16_t fft_last_rpm = (uint16_t)(g_sensor.fft_last_rpm + 0.5f);
 
+    /* 扩展诊断参数（用于构建 diag_config_frame_t 发送到网页端） */
+    diag_config_frame_t diag_cfg;
+    memset(&diag_cfg, 0, sizeof(diag_cfg));
+    diag_cfg.rpm_1x_min_hz               = g_sensor.fft_rpm_1x_min_hz;
+    diag_cfg.rpm_1x_max_hz               = g_sensor.fft_rpm_1x_max_hz;
+    diag_cfg.cavitation_hf_ratio         = g_sensor.fft_cavitation_hf_ratio;
+    diag_cfg.misalignment_2x1x_ratio     = g_sensor.fft_misalignment_2x1x_ratio;
+    diag_cfg.imbalance_2x1x_max          = g_sensor.fft_imbalance_2x1x_max;
+    diag_cfg.bearing_freq_multiplier     = g_sensor.fft_bearing_freq_multiplier;
+    diag_cfg.bearing_amp_ratio           = g_sensor.fft_bearing_amp_ratio;
+    diag_cfg.harmonic_tolerance_hz       = g_sensor.fft_harmonic_tolerance_hz;
+    diag_cfg.peak_prominence_min         = g_sensor.fft_peak_prominence_min;
+    diag_cfg.total_energy_threshold      = g_sensor.fft_total_energy_threshold;
+    diag_cfg.harmonic_search_half_width_hz = g_sensor.fft_harmonic_search_half_width_hz;
+    diag_cfg.harmonic_search_min_hz       = g_sensor.fft_harmonic_search_min_hz;
+    diag_cfg.diag_config_modified         = g_sensor.fft_config_modified;
 
     /* FFT 实时频谱（用于交替发送到网页端） */
     uint16_t fft_spec_buf[FFT_DISPLAY_BINS];
@@ -410,21 +485,36 @@ static void spi_communicate(void)
        + (int32_t)accel.z * accel.z;
 
     /* ── 全双工 SPI 传输（互斥锁保护，防止多线程并发） ── */
-    /* 交替：偶次发送传感器帧，奇次发送 FFT 频谱分片（4 分片 → 120 bin 全频谱） */
+    /*
+     * 三路交替: 传感器帧 / FFT频谱分片 / 诊断配置帧
+     * 周期 0..7 → sensor(0,2,4,6) spectrum(1,3,5) diag_cfg(7)
+     * 诊断配置每 8 个 SPI 周期发送一次 (~0.8-1.6s 取决于调用频率)
+     */
     static uint8_t fft_chunk_seq = 0;
-    static uint8_t tx_toggle     = 0;
-    tx_toggle ^= 1;
+    static uint8_t spi_cycle     = 0;
+    uint8_t cycle_mod = spi_cycle & 0x07;
+    spi_cycle++;
 
     rt_mutex_take(&g_spi_mutex, RT_WAITING_FOREVER);
-    if (tx_toggle) {
+    if (cycle_mod == 7) {
+        /* 诊断配置帧 (0xA55C) */
+        spi_sender_send_diag_config(&diag_cfg,
+                                     &recv_cmd, &recv_sub_cmd,
+                                     &recv_vib_thr, &recv_cur_thr, &recv_temp_thr,
+                                     &recv_rpm_min, &recv_rpm_max,
+                                     &recv_diag);
+    } else if (cycle_mod & 1) {
+        /* 奇次周期: FFT 频谱分片 */
         spi_sender_send_fft_chunk(fft_chunk_seq, FFT_SPECTRUM_CHUNKS,
                                   fft_spec_buf, FFT_DISPLAY_BINS,
                                   &recv_cmd, &recv_sub_cmd,
                                   &recv_vib_thr, &recv_cur_thr, &recv_temp_thr,
-                                  &recv_rpm_min, &recv_rpm_max);
+                                  &recv_rpm_min, &recv_rpm_max,
+                                  &recv_diag);
         fft_chunk_seq++;
         if (fft_chunk_seq >= FFT_SPECTRUM_CHUNKS) fft_chunk_seq = 0;
     } else {
+        /* 偶次周期 (0,2,4,6): 传感器帧 */
         spi_sender_send_full(accel.x, accel.y, accel.z, sq,
                              temp_val, cur_ma_val, volt_mv_val, pow_mw_val,
                              alarm_reason, sensor_fault, pump_state, fault_type,
@@ -437,7 +527,8 @@ static void spi_communicate(void)
                              suggestion, fft_last_rpm,
                              &recv_cmd, &recv_sub_cmd,
                              &recv_vib_thr, &recv_cur_thr, &recv_temp_thr,
-                             &recv_rpm_min, &recv_rpm_max);
+                             &recv_rpm_min, &recv_rpm_max,
+                             &recv_diag);
     }
     rt_mutex_release(&g_spi_mutex);
 
@@ -468,6 +559,46 @@ static void spi_communicate(void)
         rt_kprintf("[FFT-CFG] Web set: rpm_1x_min=%u.%u Hz, rpm_1x_max=%u.%u Hz\n",
                    recv_rpm_min / 10, recv_rpm_min % 10,
                    recv_rpm_max / 10, recv_rpm_max % 10);
+    }
+
+    /* ── 处理从机网页端全部诊断配置更新 (sub_cmd=0x22) ── */
+    if (recv_sub_cmd == CMD_DIAG_CONFIG_UPDATE && recv_diag.diag_config_modified) {
+        rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+        g_sensor.fft_rpm_1x_min_hz               = recv_diag.rpm_1x_min_hz;
+        g_sensor.fft_rpm_1x_max_hz               = recv_diag.rpm_1x_max_hz;
+        g_sensor.fft_cavitation_hf_ratio         = recv_diag.cavitation_hf_ratio;
+        g_sensor.fft_misalignment_2x1x_ratio     = recv_diag.misalignment_2x1x_ratio;
+        g_sensor.fft_imbalance_2x1x_max          = recv_diag.imbalance_2x1x_max;
+        g_sensor.fft_bearing_freq_multiplier     = recv_diag.bearing_freq_multiplier;
+        g_sensor.fft_bearing_amp_ratio           = recv_diag.bearing_amp_ratio;
+        g_sensor.fft_harmonic_tolerance_hz       = recv_diag.harmonic_tolerance_hz;
+        g_sensor.fft_peak_prominence_min         = recv_diag.peak_prominence_min;
+        g_sensor.fft_total_energy_threshold      = recv_diag.total_energy_threshold;
+        g_sensor.fft_harmonic_search_half_width_hz = recv_diag.harmonic_search_half_width_hz;
+        g_sensor.fft_harmonic_search_min_hz       = recv_diag.harmonic_search_min_hz;
+        g_sensor.fft_config_modified              = 1;
+        rt_mutex_release(&g_sensor_mutex);
+
+        /* 运行时更新 FFT 诊断模块 */
+        pump_diag_config_t cfg;
+        memset(&cfg, 0, sizeof(cfg));
+        cfg.fft_size   = FFT_SIZE;
+        cfg.sample_rate_hz = SAMPLE_RATE_HZ;
+        cfg.rpm_1x_min_hz  = (float)recv_diag.rpm_1x_min_hz / 10.0f;
+        cfg.rpm_1x_max_hz  = (float)recv_diag.rpm_1x_max_hz / 10.0f;
+        cfg.cavitation_hf_ratio      = (float)recv_diag.cavitation_hf_ratio / 1000.0f;
+        cfg.misalignment_2x1x_ratio  = (float)recv_diag.misalignment_2x1x_ratio / 100.0f;
+        cfg.imbalance_2x1x_max       = (float)recv_diag.imbalance_2x1x_max / 100.0f;
+        cfg.bearing_freq_multiplier  = (float)recv_diag.bearing_freq_multiplier / 10.0f;
+        cfg.bearing_amp_ratio        = (float)recv_diag.bearing_amp_ratio / 1000.0f;
+        cfg.harmonic_tolerance_hz    = (float)recv_diag.harmonic_tolerance_hz / 10.0f;
+        cfg.peak_prominence_min      = (float)recv_diag.peak_prominence_min / 10.0f;
+        cfg.total_energy_threshold   = (float)recv_diag.total_energy_threshold;
+        cfg.harmonic_search_half_width_hz = (float)recv_diag.harmonic_search_half_width_hz / 10.0f;
+        cfg.harmonic_search_min_hz        = (float)recv_diag.harmonic_search_min_hz / 10.0f;
+        fft_analysis_update_config(&cfg);
+
+        rt_kprintf("[DIAG-CFG] Web set: all 12 params updated\n");
     }
 
     /* ── 处理从机远程控制命令（边沿检测：仅在命令变化时响应） ── */
@@ -612,6 +743,17 @@ static void lcd_display_update(void)
     disp.fft_rpm_1x_min_hz  = g_sensor.fft_rpm_1x_min_hz;
     disp.fft_rpm_1x_max_hz  = g_sensor.fft_rpm_1x_max_hz;
     disp.fft_config_modified = g_sensor.fft_config_modified;
+    /* 扩展诊断参数 */
+    disp.fft_cavitation_hf_ratio          = g_sensor.fft_cavitation_hf_ratio;
+    disp.fft_misalignment_2x1x_ratio      = g_sensor.fft_misalignment_2x1x_ratio;
+    disp.fft_imbalance_2x1x_max           = g_sensor.fft_imbalance_2x1x_max;
+    disp.fft_bearing_freq_multiplier      = g_sensor.fft_bearing_freq_multiplier;
+    disp.fft_bearing_amp_ratio            = g_sensor.fft_bearing_amp_ratio;
+    disp.fft_harmonic_tolerance_hz        = g_sensor.fft_harmonic_tolerance_hz;
+    disp.fft_peak_prominence_min          = g_sensor.fft_peak_prominence_min;
+    disp.fft_total_energy_threshold       = g_sensor.fft_total_energy_threshold;
+    disp.fft_harmonic_search_half_width_hz = g_sensor.fft_harmonic_search_half_width_hz;
+    disp.fft_harmonic_search_min_hz        = g_sensor.fft_harmonic_search_min_hz;
 
     /* FFT 实时频谱 */
     disp.fft_last_fault = g_sensor.fft_last_fault;
@@ -1565,9 +1707,27 @@ static int system_hw_init(void)
     g_sensor.fft_rpm_1x_min_hz  = 80;    /*  8.0 Hz ≈  480 RPM */
     g_sensor.fft_rpm_1x_max_hz  = 1200;  /* 120.0 Hz ≈ 7200 RPM */
     g_sensor.fft_config_modified = 0;
+    /* 扩展诊断参数默认值 (编码规则见 spi_sender.h) */
+    g_sensor.fft_cavitation_hf_ratio          = 300;    /* ×1000: 0.300 */
+    g_sensor.fft_misalignment_2x1x_ratio      = 70;     /* ×100:  0.70  */
+    g_sensor.fft_imbalance_2x1x_max           = 25;     /* ×100:  0.25  */
+    g_sensor.fft_bearing_freq_multiplier      = 50;     /* ×10:   5.0   */
+    g_sensor.fft_bearing_amp_ratio            = 150;    /* ×1000: 0.150 */
+    g_sensor.fft_harmonic_tolerance_hz        = 30;     /* ×10:   3.0Hz */
+    g_sensor.fft_peak_prominence_min          = 40;     /* ×10:   4.0   */
+    g_sensor.fft_total_energy_threshold       = 80000000; /* raw: 80M   */
+    g_sensor.fft_harmonic_search_half_width_hz = 200;   /* ×10:   20.0Hz */
+    g_sensor.fft_harmonic_search_min_hz        = 400;   /* ×10:   40.0Hz */
     LOG_I("FFT config defaults: rpm_1x_min=%u.%u Hz, rpm_1x_max=%u.%u Hz",
           g_sensor.fft_rpm_1x_min_hz / 10, g_sensor.fft_rpm_1x_min_hz % 10,
           g_sensor.fft_rpm_1x_max_hz / 10, g_sensor.fft_rpm_1x_max_hz % 10);
+    LOG_I("Diag config defaults: cav=0.%u mis=0.%u imb=0.%u brg_mul=%u.%u brg_amp=0.%u",
+          g_sensor.fft_cavitation_hf_ratio,
+          g_sensor.fft_misalignment_2x1x_ratio,
+          g_sensor.fft_imbalance_2x1x_max,
+          g_sensor.fft_bearing_freq_multiplier / 10,
+          g_sensor.fft_bearing_freq_multiplier % 10,
+          g_sensor.fft_bearing_amp_ratio);
 
     LOG_I("=== System HW Init Complete ===");
     return RT_EOK;

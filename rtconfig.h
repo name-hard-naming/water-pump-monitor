@@ -253,7 +253,7 @@
 /* LVGL: powerful and easy-to-use embedded GUI library */
 
 #define PKG_USING_LVGL
-#define PKG_LVGL_THREAD_PRIO 20
+#define PKG_LVGL_THREAD_PRIO 12
 #define PKG_LVGL_THREAD_STACK_SIZE 4096
 #define PKG_LVGL_DISP_REFR_PERIOD 5
 #define PKG_LVGL_USING_V080311
