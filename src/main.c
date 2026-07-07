@@ -374,7 +374,7 @@ static void process_wifi_config(void)
         ret = esp_wifi_connect();
         ESP_LOGI(TAG, "Connecting... ret=%d", ret);
 
-        /* 等待连接结果（超时 15 秒） */
+        /* 等待连接结果（超时 10 秒） */
         TickType_t start = xTaskGetTickCount();
         while ((xTaskGetTickCount() - start) * portTICK_PERIOD_MS < WIFI_CONFIG_TIMEOUT_MS) {
             if (g_wifi_got_ip_flag) {
@@ -656,8 +656,11 @@ static void spi_slave_task(void *pvParameters)
              xPortGetCoreID(), (unsigned)sizeof(pump_frame_t));
 
     spi_recv_union_t local_recv;
-    /* SPI 从机响应帧 (55B): head(2) + cmd(1) + sub_cmd(1) + vib_thr(4) + cur_thr(2)
-     *                      + temp_thr(4) + reserve(39) + tail(2) */
+    /* SPI 从机响应帧 (64B): head(2) + cmd(1) + sub_cmd(1) + payload(多态复用)
+     * sub_cmd=0x20: vib_thr(4) + cur_thr(2) + temp_thr(4) — 偏移 4-13
+     * sub_cmd=0x21: 额外 rpm_1x_min(2) + rpm_1x_max(2) — 偏移 14-17
+     * sub_cmd=0x22: 复用偏移 4-29 传输全部 12 个诊断参数
+     * 其余为保留/填充 + tail(2) */
     uint8_t send_buf[64] = {0};
 
     while (1) {
