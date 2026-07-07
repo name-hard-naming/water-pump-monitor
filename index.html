@@ -444,7 +444,7 @@
             .kpi-value { font-size: 2.2rem; }
         }
 
-        /* ── ECharts 暗色覆盖 ── */
+        /* ── 图表容器通用 ── */
         .chart-container { width: 100%; }
     </style>
 </head>
@@ -573,7 +573,7 @@
         <!-- ── 设备状态饼图（屏幕外，保持 ECharts 实例存活） ── -->
         <div style="position:absolute;left:-9999px;top:0;opacity:0;pointer-events:none;"><div id="statusChart" style="width:200px;height:200px;"></div></div>
 
-        <!-- 隐形按钮（保持 JS 事件绑定用） -->
+        <!-- 隐形按钮（历史遗留，当前 JS 无绑定引用，可移除） -->
         <div style="display:none;">
             <button id="btnThreshold"></button>
             <button id="btnFFTCfg"></button>
@@ -632,9 +632,7 @@
         </div>
     </div>
 
-    <!-- ============================================================
-    SCRIPTS — 功能逻辑完全保留
-    ============================================================ -->
+    <!-- ==================== 主逻辑脚本 ==================== -->
     <script>
         // ==========================================
         //  🔒 安全认证（SHA-256 哈希比对 + 1s 冷却防暴力破解）
@@ -983,7 +981,7 @@
                 e2 = document.getElementById('fftRpmMinRPM'); if (e2) e2.textContent = Math.round(rpmMinHz * 60);
                 e2 = document.getElementById('fftRpmMaxRPM'); if (e2) e2.textContent = Math.round(rpmMaxHz * 60);
             }
-            /* 扩展诊断配置参数（0 表示主控端尚未上报，逐字段回退默认值） */
+            /* 扩展诊断配置参数（undefined 表示主控端尚未上报，逐字段回退默认值） */
             /* ponytail: ?? 代替 || — 0 是合法参数值，不应被默认值覆盖 */
             if (data.cavitation_hf_ratio !== undefined) {
                 currentDiagConfig.cavitation_hf_ratio = data.cavitation_hf_ratio ?? 300;
@@ -1167,7 +1165,7 @@
 
         function openSettingsMenu() {
             closeAllSheets();
-            /* 简易菜单：显示三个选项 */
+            /* 简易菜单：显示四个选项 */
             const sheet = document.getElementById('settingsSheet');
             const title = document.getElementById('sheetTitle');
             const hint = document.getElementById('sheetHint');
@@ -1511,7 +1509,7 @@
                 } else {
                     statusEl.textContent = '⏳ 正在配置WiFi，请等待...';
                     statusEl.style.color = '#06b6d4';
-                    /* 启动超时轮询：每 2 秒检查一次结果，最长等 35 秒 */
+                    /* 启动超时轮询：每 2 秒检查一次结果，最长等 36 秒 */
                     checkWiFiResult(0);
                 }
             });
