@@ -449,7 +449,7 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
         }
         case MQTT_EVENT_DATA: {
             char topic[64] = {0};
-            char data[256] = {0};
+            char data[512] = {0};
             snprintf(topic, sizeof(topic), "%.*s", event->topic_len, event->topic);
             snprintf(data, sizeof(data), "%.*s", event->data_len, event->data);
             ESP_LOGI(TAG, "MQTT CMD received: topic=%s, data=%s", topic, data);
@@ -570,6 +570,10 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
                     if (xSemaphoreTake(g_wifi_cfg_mutex, portMAX_DELAY) == pdTRUE) {
                         g_diag_config_pending = true;
                         g_diag_config_retries = DIAG_CONFIG_RETRY_MAX;
+                        /* 0x22 已含 rpm_min/rpm_max，抑制冗余的 0x21 命令
+                         * 修复：网页修改FFT高级参数后三端协作不正常的根因
+                         * 0x21 只发rpm，抢在0x22之前阻塞SPI，导致高级参数延迟/丢失 */
+                        g_fft_config_pending = false;
                         xSemaphoreGive(g_wifi_cfg_mutex);
                     }
                     ESP_LOGI(TAG, "Diag config from web: %u params parsed", (unsigned)diag_parsed);
@@ -725,12 +729,15 @@ static void spi_slave_task(void *pvParameters)
             }
         }
 
-        /* 检查是否有网页端 FFT 配置更新需要发送给主控 */
+        /* 检查是否有网页端 FFT 配置更新需要发送给主控
+         * 若 diag_config 也待发送，跳过 FFT config — 0x22 已包含 rpm_min/rpm_max */
         {
             bool has_fft_cfg = false;
+            bool diag_also_pending = false;
             uint16_t rpm_min = 0, rpm_max = 0;
             if (xSemaphoreTake(g_wifi_cfg_mutex, 0) == pdTRUE) {
-                if (g_fft_config_pending) {
+                diag_also_pending = g_diag_config_pending;
+                if (g_fft_config_pending && !g_diag_config_pending) {
                     has_fft_cfg = true;
                     rpm_min = g_web_rpm_1x_min_hz;
                     rpm_max = g_web_rpm_1x_max_hz;
@@ -739,6 +746,10 @@ static void spi_slave_task(void *pvParameters)
                         g_fft_config_pending = false;
                         ESP_LOGI(TAG, "[FFT-CFG] Retries exhausted, cleared");
                     }
+                } else if (g_fft_config_pending && g_diag_config_pending) {
+                    /* diag config 已包含 rpm, 丢弃冗余的 FFT config */
+                    g_fft_config_pending = false;
+                    ESP_LOGI(TAG, "[FFT-CFG] Skipped — diag config pending (includes rpm)");
                 }
                 xSemaphoreGive(g_wifi_cfg_mutex);
             }
@@ -1147,11 +1158,22 @@ static void mqtt_report_task(void *pvParameters)
                 g_master_diag_updated = false;  /* 仅用于日志/调试，不影响上报 */
                 xSemaphoreGive(g_data_mutex);
             }
-            /* 若主控尚未发送过诊断配置帧（rpm均为0），回退使用泵帧字段 */
+            /* 若主控尚未发送过诊断配置帧（rpm均为0），使用合理的默认值
+             * 避免上报全0 → 网页端显示0 → 用户提交时把0写回主控的死循环 */
             if (diag_snap.rpm_1x_min_hz == 0 && diag_snap.rpm_1x_max_hz == 0) {
                 diag_snap.rpm_1x_min_hz = tx_snapshot.rpm_1x_min_hz;
                 diag_snap.rpm_1x_max_hz = tx_snapshot.rpm_1x_max_hz;
-                /* 其余字段保持 0 直到主控发送第一帧诊断配置 */
+                /* 使用与 STM32 system_hw_init() 一致的默认值 */
+                diag_snap.cavitation_hf_ratio         = 300;
+                diag_snap.misalignment_2x1x_ratio     = 70;
+                diag_snap.imbalance_2x1x_max          = 25;
+                diag_snap.bearing_freq_multiplier     = 50;
+                diag_snap.bearing_amp_ratio           = 150;
+                diag_snap.harmonic_tolerance_hz       = 30;
+                diag_snap.peak_prominence_min         = 40;
+                diag_snap.total_energy_threshold      = 80000000;
+                diag_snap.harmonic_search_half_width_hz = 200;
+                diag_snap.harmonic_search_min_hz      = 400;
             }
 
             /* ── 构建扩展 JSON（含阈值+FFT配置+WiFi结果字段，网页端可直接显示和修改） ── */
