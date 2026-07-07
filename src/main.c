@@ -80,6 +80,7 @@ static EventGroupHandle_t s_wifi_event_group;
 /* ==================== 从机→主控 子命令码 ==================== */
 #define CMD_THRESHOLD_UPDATE    0x20   /* 网页端阈值更新 */
 #define CMD_FFT_CONFIG_UPDATE   0x21   /* 网页端 FFT 配置更新 */
+#define CMD_DIAG_CONFIG_UPDATE  0x22   /* 网页端 全部诊断配置更新 */
 
 /* ==================== WiFi 配置响应命令 ==================== */
 #define CMD_WIFI_OK         0x10
@@ -152,11 +153,34 @@ typedef struct __attribute__((packed)) {
     uint16_t bins[FFT_SPECTRUM_CHUNK_BINS]; /* 30 个频谱 bin */
 } fft_spectrum_frame_t;  /* 64 字节 */
 
+/* 诊断配置帧（与主控端 diag_config_frame_t 内存布局一致，64 字节） */
+#define FRAME_HEAD_DIAG_CONFIG  0xA55C
+
+typedef struct __attribute__((packed)) {
+    uint16_t head;                      /* 0xA55C */
+    uint16_t rpm_1x_min_hz;             /* ×10 Hz */
+    uint16_t rpm_1x_max_hz;             /* ×10 Hz */
+    uint16_t cavitation_hf_ratio;       /* ×1000 */
+    uint16_t misalignment_2x1x_ratio;   /* ×100 */
+    uint16_t imbalance_2x1x_max;        /* ×100 */
+    uint16_t bearing_freq_multiplier;  /* ×10 */
+    uint16_t bearing_amp_ratio;        /* ×1000 */
+    uint16_t harmonic_tolerance_hz;     /* ×10 */
+    uint16_t peak_prominence_min;       /* ×10 */
+    uint32_t total_energy_threshold;    /* raw */
+    uint16_t harmonic_search_half_width_hz; /* ×10 */
+    uint16_t harmonic_search_min_hz;         /* ×10 */
+    uint8_t  diag_config_modified;
+    uint8_t  spare[31];
+    uint16_t tail;                      /* 0x55AA */
+} diag_config_frame_t;  /* 64 字节 */
+
 /* SPI 接收联合体（同一 64 字节缓冲区，按帧类型解释） */
 typedef union {
     pump_frame_t         sensor;
     wifi_config_frame_t  wifi_cfg;
     fft_spectrum_frame_t fft_spec;
+    diag_config_frame_t  diag_cfg;
     uint8_t              raw[64];
 } spi_recv_union_t;
 
@@ -204,6 +228,16 @@ static uint16_t    g_web_rpm_1x_min_hz    = 0;      /* 网页端设定的 1X 下
 static uint16_t    g_web_rpm_1x_max_hz    = 0;      /* 网页端设定的 1X 上限 (×10 Hz) */
 static int         g_fft_config_retries    = 0;      /* FFT 配置重发计数 */
 #define FFT_CONFIG_RETRY_MAX  10                    /* 最多重发 10 次 */
+
+/* 网页端全部诊断配置更新相关 */
+static bool        g_diag_config_pending  = false;
+static diag_config_frame_t g_web_diag_cfg;
+static int         g_diag_config_retries  = 0;
+#define DIAG_CONFIG_RETRY_MAX  10
+
+/* 从主控端接收的诊断配置（供网页显示） */
+static diag_config_frame_t g_master_diag_cfg;
+static bool                g_master_diag_updated = false;
 
 /* FFT 频谱数据（SPI 从机分片重组） */
 static uint16_t g_fft_spectrum[120];
@@ -497,6 +531,49 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
                     ESP_LOGI(TAG, "FFT config from web: rpm_1x_min=%u.%u Hz, rpm_1x_max=%u.%u Hz",
                              rpm_min / 10, rpm_min % 10, rpm_max / 10, rpm_max % 10);
                 }
+
+                /* 扩展诊断配置字段 (pump_diag_config_t 全部参数) */
+                bool diag_parsed = false;
+                memset(&g_web_diag_cfg, 0, sizeof(g_web_diag_cfg));
+
+                #define PARSE_U16(field, json_key) do { \
+                    p = strstr(data, "\"" json_key "\""); \
+                    if (p) { p = strchr(p, ':'); if (p) { \
+                        g_web_diag_cfg.field = (uint16_t)strtoul(p + 1, NULL, 10); \
+                        diag_parsed = true; } \
+                    } } while(0)
+
+                #define PARSE_U32(field, json_key) do { \
+                    p = strstr(data, "\"" json_key "\""); \
+                    if (p) { p = strchr(p, ':'); if (p) { \
+                        g_web_diag_cfg.field = (uint32_t)strtoul(p + 1, NULL, 10); \
+                        diag_parsed = true; } \
+                    } } while(0)
+
+                PARSE_U16(rpm_1x_min_hz, "rpm_1x_min_hz");
+                PARSE_U16(rpm_1x_max_hz, "rpm_1x_max_hz");
+                PARSE_U16(cavitation_hf_ratio, "cavitation_hf_ratio");
+                PARSE_U16(misalignment_2x1x_ratio, "misalignment_2x1x_ratio");
+                PARSE_U16(imbalance_2x1x_max, "imbalance_2x1x_max");
+                PARSE_U16(bearing_freq_multiplier, "bearing_freq_multiplier");
+                PARSE_U16(bearing_amp_ratio, "bearing_amp_ratio");
+                PARSE_U16(harmonic_tolerance_hz, "harmonic_tolerance_hz");
+                PARSE_U16(peak_prominence_min, "peak_prominence_min");
+                PARSE_U32(total_energy_threshold, "total_energy_threshold");
+                PARSE_U16(harmonic_search_half_width_hz, "harmonic_search_half_width_hz");
+                PARSE_U16(harmonic_search_min_hz, "harmonic_search_min_hz");
+
+                #undef PARSE_U16
+                #undef PARSE_U32
+
+                if (diag_parsed) {
+                    if (xSemaphoreTake(g_wifi_cfg_mutex, portMAX_DELAY) == pdTRUE) {
+                        g_diag_config_pending = true;
+                        g_diag_config_retries = DIAG_CONFIG_RETRY_MAX;
+                        xSemaphoreGive(g_wifi_cfg_mutex);
+                    }
+                    ESP_LOGI(TAG, "Diag config from web: %u params parsed", (unsigned)diag_parsed);
+                }
             }
             /* ── WiFi 配置 (/pump/wificonfig) ── */
             else if (strstr(topic, "wificonfig")) {
@@ -680,6 +757,33 @@ static void spi_slave_task(void *pvParameters)
             }
         }
 
+        /* 检查是否有网页端全部诊断配置更新需要发送给主控 */
+        if (send_buf[3] == 0) {  /* 仅当无其他 sub_cmd 时才发送 */
+            bool has_diag = false;
+            diag_config_frame_t diag_snapshot;
+            memset(&diag_snapshot, 0, sizeof(diag_snapshot));
+            if (xSemaphoreTake(g_wifi_cfg_mutex, 0) == pdTRUE) {
+                if (g_diag_config_pending) {
+                    has_diag = true;
+                    memcpy(&diag_snapshot, &g_web_diag_cfg, sizeof(diag_snapshot));
+                    g_diag_config_retries--;
+                    if (g_diag_config_retries <= 0) {
+                        g_diag_config_pending = false;
+                        ESP_LOGI(TAG, "[DIAG-CFG] Retries exhausted, cleared");
+                    }
+                }
+                xSemaphoreGive(g_wifi_cfg_mutex);
+            }
+            if (has_diag) {
+                send_buf[3] = CMD_DIAG_CONFIG_UPDATE;  /* sub_cmd = 0x22 */
+                /* 26 字节配置参数写入 send_buf offset 4-29
+                 * 字段布局与 diag_config_frame_t offset 2-27 一致 */
+                memcpy(send_buf + 4, ((uint8_t *)&diag_snapshot) + 2, 26);
+                ESP_LOGI(TAG, "[DIAG-CFG] Sending update to master (retries_left=%d)",
+                         g_diag_config_retries);
+            }
+        }
+
         /* tail = 0xAA55 (小端序: 低字节在前) at offset 62..63 */
         send_buf[62] = 0x55;  /* tail low byte */
         send_buf[63] = 0xAA;  /* tail high byte */
@@ -787,6 +891,23 @@ static void spi_slave_task(void *pvParameters)
                     }
                 }
                 /* FFT 帧也代表主控活跃 */
+                if (xSemaphoreTake(g_spi_tick_mutex, portMAX_DELAY) == pdTRUE) {
+                    g_last_spi_tick = xTaskGetTickCount();
+                    g_main_ctrl_online = true;
+                    xSemaphoreGive(g_spi_tick_mutex);
+                }
+                continue;
+            }
+
+            /* ── 诊断配置帧处理（head=0xA55C） ── */
+            if (head_val == FRAME_HEAD_DIAG_CONFIG) {
+                if (local_recv.diag_cfg.tail == 0x55AA) {
+                    if (xSemaphoreTake(g_data_mutex, portMAX_DELAY) == pdTRUE) {
+                        memcpy(&g_master_diag_cfg, &local_recv.diag_cfg, sizeof(diag_config_frame_t));
+                        g_master_diag_updated = true;
+                        xSemaphoreGive(g_data_mutex);
+                    }
+                }
                 if (xSemaphoreTake(g_spi_tick_mutex, portMAX_DELAY) == pdTRUE) {
                     g_last_spi_tick = xTaskGetTickCount();
                     g_main_ctrl_online = true;
@@ -1015,6 +1136,24 @@ static void mqtt_report_task(void *pvParameters)
                 }
             }
 
+            /* ── 读取主控端上报的诊断配置 ──
+             * ponytail: 不再消费 g_master_diag_updated（之前消费后
+             * 后续上报全部归零，网页端刷新即丢配置）。改为始终使用
+             * g_master_diag_cfg 的最新值，由 spi_slave_task 写入保证一致性。 */
+            diag_config_frame_t diag_snap;
+            memset(&diag_snap, 0, sizeof(diag_snap));
+            if (xSemaphoreTake(g_data_mutex, pdMS_TO_TICKS(5)) == pdTRUE) {
+                memcpy(&diag_snap, &g_master_diag_cfg, sizeof(diag_snap));
+                g_master_diag_updated = false;  /* 仅用于日志/调试，不影响上报 */
+                xSemaphoreGive(g_data_mutex);
+            }
+            /* 若主控尚未发送过诊断配置帧（rpm均为0），回退使用泵帧字段 */
+            if (diag_snap.rpm_1x_min_hz == 0 && diag_snap.rpm_1x_max_hz == 0) {
+                diag_snap.rpm_1x_min_hz = tx_snapshot.rpm_1x_min_hz;
+                diag_snap.rpm_1x_max_hz = tx_snapshot.rpm_1x_max_hz;
+                /* 其余字段保持 0 直到主控发送第一帧诊断配置 */
+            }
+
             /* ── 构建扩展 JSON（含阈值+FFT配置+WiFi结果字段，网页端可直接显示和修改） ── */
             snprintf(json_pub_buf, sizeof(json_pub_buf),
                 "{\"acc_x\":%d,\"acc_y\":%d,\"acc_z\":%d,\"sq_sum\":%lu,"
@@ -1030,6 +1169,12 @@ static void mqtt_report_task(void *pvParameters)
                 "\"vib_threshold\":%lu,\"cur_threshold\":%d,\"temp_threshold\":%ld,"
                 "\"threshold_modified\":%u,"
                 "\"rpm_1x_min_hz\":%u,\"rpm_1x_max_hz\":%u,\"fft_config_modified\":%u,"
+                "\"cavitation_hf_ratio\":%u,\"misalignment_2x1x_ratio\":%u,"
+                "\"imbalance_2x1x_max\":%u,\"bearing_freq_multiplier\":%u,"
+                "\"bearing_amp_ratio\":%u,\"harmonic_tolerance_hz\":%u,"
+                "\"peak_prominence_min\":%u,\"total_energy_threshold\":%lu,"
+                "\"harmonic_search_half_width_hz\":%u,\"harmonic_search_min_hz\":%u,"
+                "\"diag_config_modified\":%u,"
                 "\"suggestion_fault\":%u,\"fft_last_rpm\":%u,"
                 "\"wifi_result\":%u,\"wifi_result_time\":%lu,"
                 "%s\"unit\":\"pump_01\"}",
@@ -1053,6 +1198,17 @@ static void mqtt_report_task(void *pvParameters)
                 (unsigned int)tx_snapshot.rpm_1x_min_hz,
                 (unsigned int)tx_snapshot.rpm_1x_max_hz,
                 (unsigned int)tx_snapshot.fft_config_modified,
+                (unsigned int)diag_snap.cavitation_hf_ratio,
+                (unsigned int)diag_snap.misalignment_2x1x_ratio,
+                (unsigned int)diag_snap.imbalance_2x1x_max,
+                (unsigned int)diag_snap.bearing_freq_multiplier,
+                (unsigned int)diag_snap.bearing_amp_ratio,
+                (unsigned int)diag_snap.harmonic_tolerance_hz,
+                (unsigned int)diag_snap.peak_prominence_min,
+                (unsigned long)diag_snap.total_energy_threshold,
+                (unsigned int)diag_snap.harmonic_search_half_width_hz,
+                (unsigned int)diag_snap.harmonic_search_min_hz,
+                (unsigned int)diag_snap.diag_config_modified,
                 (unsigned int)tx_snapshot.suggestion_fault,
                 (unsigned int)tx_snapshot.fft_last_rpm,
                 (unsigned int)g_last_wifi_result,
