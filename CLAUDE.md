@@ -54,4 +54,11 @@ cd ESP32S3 && pio device monitor   # 串口监控 (115200)
 - INA219 CAL 寄存器易失: 继电器瞬态导致归零，检查 CAL 而非 CONFIG
 - 最终显示问题的根因是硬件连接不良，非软件 bug
 
+## Git 远程仓库
+
+- **GitHub**: https://github.com/chen-zhi-liang-4/water-pump-monitor
+- **SSH 远程**: `git@github.com:chen-zhi-liang-4/water-pump-monitor.git`
+- **SSH 密钥**: `~/.ssh/id_ed25519` (已配置 GitHub)
+- **推送命令**: `git push`（SSH 免密，不受 HTTPS 阻断影响）
+
 详细架构参见 `memory/` 目录下的三份记忆文档。
