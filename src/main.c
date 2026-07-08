@@ -209,6 +209,8 @@ static char        g_new_ssid[33]         = {0};    /* 新 WiFi SSID（最多 32
 static char        g_new_pass[33]         = {0};    /* 新 WiFi 密码（最多 32 字符） */
 static SemaphoreHandle_t g_wifi_cfg_mutex = NULL;   /* 保护 WiFi 配置数据 */
 static bool        g_wifi_got_ip_flag     = false;  /* IP 获取标志（由事件回调设置） */
+static SemaphoreHandle_t g_wifi_disconnect_sem = NULL;  /* 断开完成信号量 */
+static bool        g_wifi_connect_failed  = false;  /* 连接失败标志（auth fail / ap not found） */
 
 /* WiFi 配置结果反馈（供网页端查询） */
 static uint8_t     g_last_wifi_result      = 0;      /* 最近一次 WiFi 配置结果码 */
@@ -355,12 +357,20 @@ static void process_wifi_config(void)
 
         esp_err_t ret = esp_wifi_disconnect();
         ESP_LOGI(TAG, "Disconnected, ret=%d", ret);
-        vTaskDelay(pdMS_TO_TICKS(500));
+
+        /* 清掉可能残留的旧断开信号，然后等待本次断开事件完成 */
+        xSemaphoreTake(g_wifi_disconnect_sem, 0);
+        if (xSemaphoreTake(g_wifi_disconnect_sem, pdMS_TO_TICKS(5000)) != pdTRUE) {
+            ESP_LOGW(TAG, "Disconnect wait timed out, proceeding anyway");
+        }
 
         wifi_config_t wifi_cfg = {0};
         strncpy((char *)wifi_cfg.sta.ssid, ssid, sizeof(wifi_cfg.sta.ssid) - 1);
         strncpy((char *)wifi_cfg.sta.password, pass, sizeof(wifi_cfg.sta.password) - 1);
-        wifi_cfg.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
+        wifi_cfg.sta.threshold.authmode = WIFI_AUTH_WPA_WPA2_PSK;
+        wifi_cfg.sta.pmf_cfg.capable = true;
+        wifi_cfg.sta.pmf_cfg.required = false;
+        wifi_cfg.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
 
         ret = esp_wifi_set_config(WIFI_IF_STA, &wifi_cfg);
         if (ret != ESP_OK) {
@@ -371,14 +381,23 @@ static void process_wifi_config(void)
         }
 
         g_wifi_got_ip_flag = false;
+        g_wifi_connect_failed = false;
         ret = esp_wifi_connect();
-        ESP_LOGI(TAG, "Connecting... ret=%d", ret);
+        if (ret != ESP_OK) {
+            ESP_LOGE(TAG, "esp_wifi_connect failed: %d", ret);
+            goto restore_old_wifi;
+        }
+        ESP_LOGI(TAG, "Connecting to '%s' ...", ssid);
 
-        /* 等待连接结果（超时 10 秒） */
+        /* 等待连接结果（超时 10 秒，检测 IP 获取或早期失败） */
         TickType_t start = xTaskGetTickCount();
         while ((xTaskGetTickCount() - start) * portTICK_PERIOD_MS < WIFI_CONFIG_TIMEOUT_MS) {
             if (g_wifi_got_ip_flag) {
                 success = true;
+                break;
+            }
+            if (g_wifi_connect_failed) {
+                ESP_LOGW(TAG, "WiFi connect failed early (auth reject / AP not found)");
                 break;
             }
             vTaskDelay(pdMS_TO_TICKS(200));
@@ -403,12 +422,18 @@ static void process_wifi_config(void)
         /* 恢复旧 WiFi */
         ESP_LOGW(TAG, "Restoring old WiFi: SSID=%s", old_ssid);
         esp_wifi_disconnect();
-        vTaskDelay(pdMS_TO_TICKS(500));
+
+        /* 清残留信号 + 等待本次断开完成 */
+        xSemaphoreTake(g_wifi_disconnect_sem, 0);
+        xSemaphoreTake(g_wifi_disconnect_sem, pdMS_TO_TICKS(5000));
 
         wifi_config_t old_cfg = {0};
         strncpy((char *)old_cfg.sta.ssid, old_ssid, sizeof(old_cfg.sta.ssid) - 1);
         strncpy((char *)old_cfg.sta.password, old_pass, sizeof(old_cfg.sta.password) - 1);
-        old_cfg.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
+        old_cfg.sta.threshold.authmode = WIFI_AUTH_WPA_WPA2_PSK;
+        old_cfg.sta.pmf_cfg.capable = true;
+        old_cfg.sta.pmf_cfg.required = false;
+        old_cfg.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
 
         esp_wifi_set_config(WIFI_IF_STA, &old_cfg);
         esp_wifi_connect();   /* 触发无限重连 */
@@ -587,10 +612,11 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
 
                 char *p = strstr(data, "\"ssid\"");
                 if (p) {
-                    p = strchr(p, '"');  /* skip "ssid" */
-                    if (p) p = strchr(p + 1, '"');  /* opening quote */
+                    p = strchr(p, '"');       /* "  s  s  i  d  "  */
+                    if (p) p = strchr(p + 1, '"');  /* key 闭引号 */
+                    if (p) p = strchr(p + 1, '"');  /* value 开引号 */
                     if (p) {
-                        char *q = strchr(p + 1, '"');  /* closing quote */
+                        char *q = strchr(p + 1, '"');  /* value 闭引号 */
                         if (q) {
                             int len = q - p - 1;
                             if (len > 32) len = 32;
@@ -601,10 +627,11 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
                 }
                 p = strstr(data, "\"password\"");
                 if (p) {
-                    p = strchr(p, '"');
-                    if (p) p = strchr(p + 1, '"');
+                    p = strchr(p, '"');       /* "  p  a  s  s  w  o  r  d  "  */
+                    if (p) p = strchr(p + 1, '"');  /* key 闭引号 */
+                    if (p) p = strchr(p + 1, '"');  /* value 开引号 */
                     if (p) {
-                        char *q = strchr(p + 1, '"');
+                        char *q = strchr(p + 1, '"');  /* value 闭引号 */
                         if (q) {
                             int len = q - p - 1;
                             if (len > 32) len = 32;
@@ -1286,6 +1313,7 @@ static void spi_slave_init(void)
     g_data_mutex = xSemaphoreCreateMutex();
     g_spi_tick_mutex = xSemaphoreCreateMutex();
     g_wifi_cfg_mutex = xSemaphoreCreateMutex();
+    g_wifi_disconnect_sem = xSemaphoreCreateBinary();
     g_last_spi_tick = xTaskGetTickCount();
     g_main_ctrl_online = false;
 
@@ -1318,8 +1346,15 @@ static void wifi_event_handler(void* arg, esp_event_base_t event_base, int32_t e
         s_retry_num++;
         ESP_LOGW(TAG, "Wi-Fi disconnected, retry #%d", s_retry_num);
 
-        /* 如果 WiFi 配置正在进行中，不自动重连（由 process_wifi_config 控制） */
-        if (!g_wifi_configuring) {
+        /* 通知 process_wifi_config 断开已完成 */
+        if (g_wifi_disconnect_sem != NULL) {
+            xSemaphoreGive(g_wifi_disconnect_sem);
+        }
+
+        /* 如果 WiFi 配置正在进行中，标记连接失败（供 polling loop 早期退出）*/
+        if (g_wifi_configuring) {
+            g_wifi_connect_failed = true;
+        } else {
             vTaskDelay(5000 / portTICK_PERIOD_MS);  // 5 秒后再试
             esp_wifi_connect();
         }
