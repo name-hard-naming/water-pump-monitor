@@ -154,16 +154,33 @@ int32_t ds18b20_get_temperature(rt_base_t pin)
 {
     uint8_t TL, TH;
     int32_t tem;
+    int timeout;
 
+    /* 1. 启动温度转换 (0x44) */
     ds18b20_start(pin);
-   // ds18b20_init(pin);
+
+    /* 2. 等待转换完成（12-bit 最长 750ms，轮询 busy 标志）
+     *    DS18B20 外部供电时，转换期间读时隙返回 0，完成后返回 1 */
+    timeout = 100;  /* 100 × 10ms = 1000ms 超时 */
+    while (timeout-- > 0) {
+        if (ds18b20_read_bit(pin) == 1)
+            break;
+        rt_thread_mdelay(10);
+    }
+    if (timeout <= 0) {
+        LOG_W("DS18B20 conversion timeout");
+        return -1000;
+    }
+
+    /* 3. 读取实时温度（刚完成的转换结果，非旧值） */
     if (ds18b20_init(pin) != CONNECT_SUCCESS) {
-            return -1000;   // 明确错误码
-        }
+        return -1000;   /* 总线通信失败 */
+    }
     ds18b20_write_byte(pin, 0xcc);
     ds18b20_write_byte(pin, 0xbe);
     TL = ds18b20_read_byte(pin);    /* LSB first */
     TH = ds18b20_read_byte(pin);
+
     if (TH > 7)
     {
         TH =~ TH;
@@ -279,9 +296,10 @@ __exit:
 
 
 /*
- * 读取一次 DS18B20 温度
- * 直接调用底层 OneWire 驱动，阻塞等待转换完成
- * 返回值单位 0.1°C，正值为零上，负值为零下
+ * 读取一次 DS18B20 实时温度
+ * 发送转换命令后轮询 busy 标志等待转换完成，然后读回实时温度值。
+ * 单次调用阻塞约 750ms（12-bit 转换时间），返回值为实时温度，无滞后。
+ * 返回值单位 0.1°C，正值为零上，负值为零下。
  */
 int32_t ds18b20_read_temperature(void)
 {

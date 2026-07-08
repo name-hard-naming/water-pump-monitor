@@ -58,9 +58,10 @@
 #define INA_SAMPLE_PERIOD_MS     500      /* 2Hz */
 
 #define TEMP_THREAD_STACK_SIZE   2048
-#define TEMP_THREAD_PRIORITY     15       /* 低优先级 — 温度变化慢，DS18B20 忙等可被抢占 */
+#define TEMP_THREAD_PRIORITY     12       /* 中优先级 — 高于 LVGL(15)，低于 vib_mon(8)/ina_mon(9) */
 #define TEMP_THREAD_TICK         20
-#define TEMP_SAMPLE_PERIOD_MS    1000     /* 1Hz，DS18B20 12-bit 转换最长 750ms，1s 足够 */
+/* ds18b20_read_temperature() 内部已阻塞等待 ~750ms 转换，额外 sleep 200ms 即可达到 ~1Hz */
+#define TEMP_SAMPLE_PERIOD_MS    200
 
 /* 空转重试循环参数 */
 #define RESTART_DELAY_CYCLES     6        /* 停泵等待 3s（6 × 500ms） */
@@ -1549,14 +1550,20 @@ static void ina219_monitor_thread_entry(void *parameter)
                 {
                     /* ── 状态 C：restart_delay==0 && grace==0 → 重启测试 ── */
                     int other_alarm;
+                    int vib_flag, temp_flag, temp_unsafe;
                     rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
-                    other_alarm = g_sensor.vib_alarm || g_sensor.temp_alarm;
+                    vib_flag   = g_sensor.vib_alarm;
+                    temp_flag  = g_sensor.temp_alarm;
+                    /* 温度未通过消抖但已超阈值时也禁止重试，防止温度报警解除前误开泵 */
+                    temp_unsafe = (g_sensor.temp_raw >= g_sensor.temp_threshold)
+                                  && !(g_sensor.sensor_fault & SENSOR_FAULT_DS18B20);
+                    other_alarm = vib_flag || temp_flag || temp_unsafe;
                     rt_mutex_release(&g_sensor_mutex);
 
                     if (other_alarm) {
                         rt_kprintf("[ALARM] Dry-run retry skipped: "
-                                   "other alarm active (vib=%d, temp=%d)\n",
-                                   g_sensor.vib_alarm, g_sensor.temp_alarm);
+                                   "other alarm active (vib=%d, temp=%d, temp_unsafe=%d)\n",
+                                   vib_flag, temp_flag, temp_unsafe);
                         rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
                         g_sensor.restart_delay = RESTART_DELAY_CYCLES;
                         rt_mutex_release(&g_sensor_mutex);
@@ -1612,7 +1619,7 @@ static void temp_monitor_thread_entry(void *parameter)
 
     /* 三级消抖：防止毛刺触发/过早解除报警 */
     int temp_high_count = 0;        /* 连续超标计数（≥2 才触发） */
-    int temp_ok_count   = 0;        /* 连续正常计数（≥3 才解除） */
+    int temp_ok_count   = 0;        /* 连续正常计数（≥2 才解除，DS18B20 实时读取后无需过长迟滞） */
 
     while (1)
     {
@@ -1726,10 +1733,10 @@ static void temp_monitor_thread_entry(void *parameter)
                         LOG_D("Temp debounce: %d consecutive high samples -> ALARM", temp_high_count);
                     }
                 } else {
-                    /* 温度正常：连续计数迟滞（≥3 次才解除） */
+                    /* 温度正常：连续计数迟滞（≥2 次才解除） */
                     temp_high_count = 0;
                     temp_ok_count++;
-                    if (temp_ok_count >= 3) {
+                    if (temp_ok_count >= 2) {
                         if (g_sensor.temp_alarm) {
                             g_sensor.temp_alarm = 0;
                             g_sensor.alarm_reason &= ~ALARM_REASON_TEMP;
