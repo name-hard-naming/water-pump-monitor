@@ -28,8 +28,10 @@
 #define INA219_REG_CURRENT  0x04
 #define INA219_REG_CAL      0x05
 
-/* 默认配置值 (32V, 2A, 12位) */
-#define INA219_CONFIG_DEFAULT 0x399F
+/* 默认配置值 (32V, 2A, 12-bit, SADC=128样本平均68ms)
+ * 必须用硬件平均跨越 PWM 周期，否则单次采样随机落在 PWM 波形任意位置，
+ * 导致 ±0.4A 级别波动，小电流水泵读数周期性接近零。 */
+#define INA219_CONFIG_DEFAULT 0x39FF
 
 /* 设备结构体 */
 struct ina219_device {

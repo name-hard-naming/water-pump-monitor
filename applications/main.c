@@ -1144,6 +1144,24 @@ static void ina219_monitor_thread_entry(void *parameter)
         float current = ina219_get_current(&g_ina219_dev);
         float power   = ina219_get_power(&g_ina219_dev);
 
+        /* ── 1.5 读取分流电压 — 电流的硬件真实值（不依赖 CAL） ──
+         * INA219 CURRENT 寄存器 = ShuntVoltage × CAL / 4096，当 CAL 被继电器
+         * 瞬态归零或 I2C 数据污染使 CURRENT 读到 0 时，分流电压寄存器 (0x01)
+         * 不受影响——它是 ADC 直读值，永远可信。
+         * 交叉验证逻辑见下方，这是根治"周期性归零"的核心。 */
+        float shunt_voltage = ina219_get_shunt_voltage(&g_ina219_dev);
+        int shunt_ok = (shunt_voltage > -0.5f);  /* -1.0f = I2C 读失败 */
+        float shunt_current_val = shunt_ok ? (shunt_voltage / 0.1f) : -1.0f;
+        int shunt_ma = shunt_ok
+            ? (int)((shunt_voltage < 0 ? -shunt_voltage : shunt_voltage) / 0.1f * 1000 + 0.5f)
+            : 0;
+
+        int cur_ma = (int)((current < 0 ? -current : current) * 1000 + 0.5f);
+
+        /* 交叉验证：分流显示有电流(>50mA) 但 CURRENT 寄存器≈0(≤10mA)
+         * → INA219 计算链路断开（CAL=0 或 I2C 读污染），CURRENT 不可信 */
+        int xcheck_fail = shunt_ok && (shunt_ma > 50) && (cur_ma <= 10);
+
         /* 检测 I2C 通信是否全部失败（全部返回 -1.0f 表示 I2C 传输错误） */
         int i2c_all_fail = (voltage < -0.5f || current < -0.5f || power < -0.5f);
 
@@ -1170,55 +1188,98 @@ static void ina219_monitor_thread_entry(void *parameter)
             continue;
         }
 
-        /* ── 定期验证 INA219 CAL 寄存器（每次循环 500ms） ──
-         * 继电器切换的电压瞬态可能导致 INA219 芯片复位、CAL 寄存器归零，
-         * 但 I2C 接口仍响应，不会触发上述 i2c_all_fail 检测。
-         * 之前检查 CONFIG 是错的：我们写的值 0x399F 恰好等于芯片上电默认值，
-         * 芯片复位后 cfg==0x399F==DEFAULT，条件永远不触发。
-         * 正确做法：检查 CAL 是否为 0（芯片复位后 CAL 必为 0）。
-         * 改为每周期检查（500ms），比之前的每 1s 响应更快。 */
-        {
-            rt_uint16_t cal;
-            if (ina219_read_reg(&g_ina219_dev, INA219_REG_CAL, &cal)
-                == RT_EOK && cal == 0) {
-                rt_kprintf("INA219: CAL lost (0x%04X), recalibrating\n", cal);
-                ina219_init(&g_ina219_dev, INA219_I2C_BUS_NAME, INA219_ADDR);
-                /* 重新读取校准后的值 */
-                voltage = ina219_get_bus_voltage(&g_ina219_dev);
-                current = ina219_get_current(&g_ina219_dev);
-                power   = ina219_get_power(&g_ina219_dev);
+        /* ── 交叉验证恢复（代替原来的 CAL 寄存器检查） ──
+         * 若分流电压显示有电流 (>50mA) 但 CURRENT 寄存器 ≈ 0 (≤10mA)，
+         * 说明 INA219 计算链路断开——可能是 CAL 归零、I2C 读污染、或
+         * TI E2E 确认的高速 I2C 时序问题。强制重新初始化并回读验证。 */
+        if (xcheck_fail) {
+            rt_kprintf("[INA219] CROSS-CHECK FAIL: shunt=%dmA CURRENT=%dmA"
+                       " -> force reinit\n", shunt_ma, cur_ma);
+            ina219_init(&g_ina219_dev, INA219_I2C_BUS_NAME, INA219_ADDR);
+            rt_thread_mdelay(100);  /* 等 ADC 完成首个转换周期（128样本平均=68ms，取100ms留余量） */
+
+            /* 重读全部寄存器（含分流电压） */
+            voltage       = ina219_get_bus_voltage(&g_ina219_dev);
+            current       = ina219_get_current(&g_ina219_dev);
+            power         = ina219_get_power(&g_ina219_dev);
+            shunt_voltage = ina219_get_shunt_voltage(&g_ina219_dev);
+
+            shunt_ok = (shunt_voltage > -0.5f);
+            shunt_current_val = shunt_ok ? (shunt_voltage / 0.1f) : -1.0f;
+            shunt_ma = shunt_ok
+                ? (int)((shunt_voltage < 0 ? -shunt_voltage : shunt_voltage) / 0.1f * 1000 + 0.5f)
+                : 0;
+            cur_ma = (int)((current < 0 ? -current : current) * 1000 + 0.5f);
+            xcheck_fail = shunt_ok && (shunt_ma > 50) && (cur_ma <= 10);
+
+            if (xcheck_fail) {
+                /* reinit 后交叉验证仍失败 — 分流≈0 且 CURRENT≈0 是一致的，
+                 * 泵可能真的被继电器断开了（报警中），分流≈0 是真实测量。
+                 * 不跳过本周期，让下游报警状态机用可信电流正常决策。 */
+                rt_kprintf("[INA219] xcheck still failing after reinit"
+                           " (shunt=%dmA CURRENT=%dmA)"
+                           " - pump may genuinely be off\n", shunt_ma, cur_ma);
             }
         }
 
-        /* ── 物理不可能性检测 ──
-         * INA219 分流电阻 (0.1Ω) 串联在水泵电源回路中。若继电器吸合
-         * （电路闭合），电流绝不可能接近 0mA。若读到 ≈0mA，说明 INA219
-         * 被继电器瞬态冲击进入了 CAL=0 检查无法覆盖的异常状态
-         * （ADC 闩锁、分流电压寄存器卡死、CONFIG 扰乱等），
-         * 需强制重新初始化。
-         *
-         * 电路闭合条件：正常运行(alarm_active==0) 或 空转重试冷却期
-         * (cur_alarm && grace>0，此时继电器吸合进行通电测试)。
-         *
-         * 连续 2 次确认（500ms 消抖），排除偶发 I2C 毛刺。 */
-        {
-            int cur_ma_check = (int)((current < 0 ? -current : current) * 1000 + 0.5f);
-            int circuit_closed = 0;
+        /* ── 确定可信电流 ──
+         * 优先级：若两者一致（都正常或都低），用 CURRENT 寄存器
+         *   （有内部硬件平均，噪声更低，适合显示）；
+         * 若交叉验证失败（分流有电流但 CURRENT≈0），用分流电压计算值；
+         * 若分流电压读取失败，退回 CURRENT 寄存器。 */
+        float trusted_current;
+        int   trusted_ma;
+        if (xcheck_fail && shunt_ok) {
+            trusted_current = shunt_current_val;
+            trusted_ma      = shunt_ma;
+        } else {
+            trusted_current = current;
+            trusted_ma      = cur_ma;
+        }
 
+        /* ── 物理不可能性检测（二次防线） ──
+         * 电路闭合（继电器吸合、泵应通电）时，分流电压 + CURRENT 都 ≈ 0
+         * 是物理上不可能的——泵至少消耗几十 mA。连续 2 次确认后强制重初始化。
+         *
+         * 注意：若交叉验证已失败（CURRENT=0 但 shunt>0），不进入此分支——
+         * 上方 xcheck_fail 恢复已处理，trusted_ma 会用 shunt 值正确反映电流。 */
+        {
+            int circuit_closed = 0;
             rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
             circuit_closed = !g_sensor.alarm_active
                              || (g_sensor.cur_alarm && g_sensor.grace > 0);
             rt_mutex_release(&g_sensor_mutex);
 
-            if (circuit_closed && cur_ma_check <= 10) {
+            if (circuit_closed && !xcheck_fail && trusted_ma <= 10) {
                 if (++phys_imp_count >= 2) {
                     phys_imp_count = 0;
-                    rt_kprintf("[INA219] PHYSICAL IMPOSSIBILITY: %dmA while "
-                               "pump circuit closed. Force reinit.\n", cur_ma_check);
+                    rt_kprintf("[INA219] PHYSICS: both shunt & CURRENT ~0mA"
+                               " while circuit closed. Force reinit.\n");
                     ina219_init(&g_ina219_dev, INA219_I2C_BUS_NAME, INA219_ADDR);
-                    voltage = ina219_get_bus_voltage(&g_ina219_dev);
-                    current = ina219_get_current(&g_ina219_dev);
-                    power   = ina219_get_power(&g_ina219_dev);
+                    rt_thread_mdelay(100);  /* 等 ADC 完成首个转换（128样本平均=68ms→100ms留余量） */
+
+                    /* 重读全部寄存器（含分流电压） */
+                    voltage       = ina219_get_bus_voltage(&g_ina219_dev);
+                    current       = ina219_get_current(&g_ina219_dev);
+                    power         = ina219_get_power(&g_ina219_dev);
+                    shunt_voltage = ina219_get_shunt_voltage(&g_ina219_dev);
+
+                    shunt_ok = (shunt_voltage > -0.5f);
+                    shunt_current_val = shunt_ok ? (shunt_voltage / 0.1f) : -1.0f;
+                    shunt_ma = shunt_ok
+                        ? (int)((shunt_voltage < 0 ? -shunt_voltage : shunt_voltage) / 0.1f * 1000 + 0.5f)
+                        : 0;
+                    cur_ma = (int)((current < 0 ? -current : current) * 1000 + 0.5f);
+                    xcheck_fail = shunt_ok && (shunt_ma > 50) && (cur_ma <= 10);
+
+                    /* 更新可信电流 */
+                    if (xcheck_fail && shunt_ok) {
+                        trusted_current = shunt_current_val;
+                        trusted_ma      = shunt_ma;
+                    } else {
+                        trusted_current = current;
+                        trusted_ma      = cur_ma;
+                    }
                 }
             } else {
                 phys_imp_count = 0;
@@ -1230,12 +1291,16 @@ static void ina219_monitor_thread_entry(void *parameter)
             rt_kprintf("INA219: I2C recovered — reprogramming calibration\n");
             if (ina219_init(&g_ina219_dev, INA219_I2C_BUS_NAME, INA219_ADDR) == RT_EOK) {
                 ina219_was_fault = 0;
-                /* 重新读取，获取校准后正确的电流/功率值 */
-                voltage = ina219_get_bus_voltage(&g_ina219_dev);
-                current = ina219_get_current(&g_ina219_dev);
-                power   = ina219_get_power(&g_ina219_dev);
+                rt_thread_mdelay(100);  /* 等 ADC 完成首个转换（128样本平均=68ms→100ms留余量） */
+
+                /* 重读全部寄存器（含分流电压） */
+                voltage       = ina219_get_bus_voltage(&g_ina219_dev);
+                current       = ina219_get_current(&g_ina219_dev);
+                power         = ina219_get_power(&g_ina219_dev);
+                shunt_voltage = ina219_get_shunt_voltage(&g_ina219_dev);
+
                 if (voltage < -0.5f || current < -0.5f || power < -0.5f) {
-                    LOG_E("INA219 read failed after reinit");
+                    LOG_E("INA219 read failed after I2C recovery reinit");
                     rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
                     g_sensor.sensor_fault |= SENSOR_FAULT_INA219;
                     g_sensor.cur_alarm     = 0;
@@ -1246,6 +1311,22 @@ static void ina219_monitor_thread_entry(void *parameter)
                     lcd_display_update();
                     rt_thread_mdelay(INA_SAMPLE_PERIOD_MS);
                     continue;
+                }
+
+                shunt_ok = (shunt_voltage > -0.5f);
+                shunt_current_val = shunt_ok ? (shunt_voltage / 0.1f) : -1.0f;
+                shunt_ma = shunt_ok
+                    ? (int)((shunt_voltage < 0 ? -shunt_voltage : shunt_voltage) / 0.1f * 1000 + 0.5f)
+                    : 0;
+                cur_ma = (int)((current < 0 ? -current : current) * 1000 + 0.5f);
+                xcheck_fail = shunt_ok && (shunt_ma > 50) && (cur_ma <= 10);
+
+                if (xcheck_fail && shunt_ok) {
+                    trusted_current = shunt_current_val;
+                    trusted_ma      = shunt_ma;
+                } else {
+                    trusted_current = current;
+                    trusted_ma      = cur_ma;
                 }
             } else {
                 LOG_E("INA219 reinit failed after I2C recovery");
@@ -1262,21 +1343,20 @@ static void ina219_monitor_thread_entry(void *parameter)
             }
         }
 
-        /* ── 读取成功 → 清除 INA219 故障标志，正常更新数据 ── */
+        /* ── 读取成功 → 清除 INA219 故障标志，写入可信电流 ── */
         rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
         g_sensor.sensor_fault &= ~SENSOR_FAULT_INA219;
         g_sensor.bus_voltage = voltage;
-        g_sensor.current     = current;
+        g_sensor.current     = trusted_current;  /* 用可信电流（分流验证后） */
         g_sensor.power       = power;
         rt_mutex_release(&g_sensor_mutex);
 
-        /* INA219 芯片健康：CAL 非零 + I2C 正常 + 物理不可能性未触发
-         * → 电流读数可信，可以用于空转检测 */
+        /* 交叉验证通过（或已用分流值修正）→ 电流读数可信，可用于空转检测 */
         ina219_healthy = 1;
 
         /* ── 2. 串口打印电参数 ── */
         {
-            float vals[3] = {voltage, current, power};
+            float vals[3] = {voltage, trusted_current, power};
             int parts[3][3];
             for (int i = 0; i < 3; i++) {
                 parts[i][0] = (vals[i] < 0) ? -1 : 1;
@@ -1291,10 +1371,9 @@ static void ina219_monitor_thread_entry(void *parameter)
                        parts[2][0] < 0 ? "-" : "", parts[2][1], parts[2][2]);
         }
 
-        /* ── 3. 空转检测与重试循环状态机 ── */
+        /* ── 3. 空转检测与重试循环状态机 ──
+         * trusted_ma 由上方的分流电压交叉验证计算，是报警决策的可信电流值。 */
         {
-            int cur_ma = (int)((current < 0 ? -current : current) * 1000 + 0.5f);
-
             int alarm_active, cur_alarm, vib, temp;
             int restart_delay, grace, user_stop;
             int16_t cur_thr;
@@ -1325,7 +1404,7 @@ static void ina219_monitor_thread_entry(void *parameter)
                                   && !in_post_clear_grace
                                   && ina219_healthy;  /* INA219 已验证健康，电流读数可信 */
 
-                if (!cur_alarm && (cur_ma <= cur_thr) && can_trigger) {
+                if (!cur_alarm && (trusted_ma <= cur_thr) && can_trigger) {
                     /* 原子操作：在同一个锁内设置 alarm_reason、alarm_active、
                        alarm_trigger_tick，消除与 vib/temp 线程的竞态窗口 */
                     rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
@@ -1339,7 +1418,7 @@ static void ina219_monitor_thread_entry(void *parameter)
                         rt_mutex_release(&g_sensor_mutex);
 
                         rt_kprintf("[ALARM] Current: %d mA <= threshold=%d mA (dry-run detected)\n",
-                                   cur_ma, (int)cur_thr);
+                                   trusted_ma, (int)cur_thr);
                         rt_kprintf("[ALARM] >>> ALARM ON <<<\n");
                         alarm_start();
                     } else {
@@ -1350,7 +1429,7 @@ static void ina219_monitor_thread_entry(void *parameter)
                     }
                 }
                 /* 电流正常时确保 cur_alarm 清零 */
-                if (!(cur_ma <= cur_thr)) {
+                if (!(trusted_ma <= cur_thr)) {
                     rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
                     g_sensor.cur_alarm = 0;
                     g_sensor.alarm_reason &= ~ALARM_REASON_CUR;
@@ -1389,7 +1468,7 @@ static void ina219_monitor_thread_entry(void *parameter)
                     grace_ended = (g_sensor.grace == 0);
 
                     /* 冷却期内更新 cur_alarm，LCD 可实时看到电流爬升 */
-                    if (cur_ma <= cur_thr) {
+                    if (trusted_ma <= cur_thr) {
                         g_sensor.cur_alarm = 1;
                         g_sensor.alarm_reason |= ALARM_REASON_CUR;
                     } else {
@@ -1399,11 +1478,11 @@ static void ina219_monitor_thread_entry(void *parameter)
                     rt_mutex_release(&g_sensor_mutex);
 
                     if (grace_ended) {
-                        if (cur_ma <= cur_thr) {
+                        if (trusted_ma <= cur_thr) {
                             /* 冷却期结束电流仍低 → 真·空转，重新报警 */
                             rt_kprintf("[ALARM] Dry-run persists after grace"
                                        " (cur=%dmA thr=%dmA) — re-alarming\n",
-                                       cur_ma, (int)cur_thr);
+                                       trusted_ma, (int)cur_thr);
                             alarm_start();
                             rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
                             g_sensor.restart_delay = RESTART_DELAY_CYCLES;
@@ -1412,7 +1491,7 @@ static void ina219_monitor_thread_entry(void *parameter)
                         } else {
                             /* 冷却期结束电流正常 → 空转恢复 */
                             rt_kprintf("[ALARM] Current recovered after grace: %d mA\n",
-                                       cur_ma);
+                                       trusted_ma);
                             /* cur_alarm 和 alarm_reason 已在上面更新过 */
                             try_clear_alarm();
                         }
@@ -1447,7 +1526,7 @@ static void ina219_monitor_thread_entry(void *parameter)
             {
                 /* ═══ 报警中 但不是我引起的（振动或温度报警） ═══ */
                 /* 电流恢复时清除 cur_alarm 标志 */
-                if (!(cur_ma <= cur_thr)) {
+                if (!(trusted_ma <= cur_thr)) {
                     rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
                     g_sensor.cur_alarm = 0;
                     g_sensor.alarm_reason &= ~ALARM_REASON_CUR;
