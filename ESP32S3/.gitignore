@@ -1,0 +1,13 @@
+# Ignore everything by default
+/*
+
+# Except .gitignore itself
+!.gitignore
+
+# Only track these source/config files
+!src/
+src/*
+!src/main.c
+!platformio.ini
+!partitions_custom.csv
+!sdkconfig.esp32-s3-devkitc-1-n16r8
