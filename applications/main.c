@@ -33,7 +33,7 @@
 #include <rtdbg.h>
 
 /* ==================== 报警阈值宏定义 ==================== */
-#define VIB_ALARM_THRESHOLD     30000000   /* 振动加速度平方和 (x²+y²+z²)，超过触发 */
+#define VIB_ALARM_THRESHOLD     3000000   /* 振动加速度平方和 (x²+y²+z²)，超过触发 */
 #define TEMP_ALARM_THRESHOLD    380        /* 温度 0.1°C (默认 38.0°C)，超过触发 */
 #define CUR_ALARM_THRESHOLD     135       /* 电流 mA (默认 200mA=0.2A)，低于或等于触发 */
 
@@ -245,6 +245,11 @@ static void try_clear_alarm(void)
         if (any_new && !g_sensor.alarm_active) {
             g_sensor.alarm_active       = 1;
             g_sensor.alarm_trigger_tick = rt_tick_get();
+            /* 恢复传感器报警原因位：alarm_reason 在上方已被清零，
+             * 必须在此恢复，否则后续 STOP 回显检查会因原因位丢失而失效 */
+            if (g_sensor.vib_alarm)  g_sensor.alarm_reason |= ALARM_REASON_VIB;
+            if (g_sensor.temp_alarm) g_sensor.alarm_reason |= ALARM_REASON_TEMP;
+            if (g_sensor.cur_alarm)  g_sensor.alarm_reason |= ALARM_REASON_CUR;
             rt_mutex_release(&g_sensor_mutex);
             rt_kprintf("[ALARM] New alarm during clear — re-triggering\n");
             alarm_start();
@@ -662,23 +667,39 @@ static void spi_communicate(void)
                 } else if (recv_cmd == 0x00) {
                     LOG_D("Remote cmd: STOP PUMP (edge detected)");
                     rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
-                    /* 用户主动远程停止：始终设置 user_stop_request，
-                     * 中止空转重试循环，防止报警期间 STOP 被忽略。 */
-                    g_sensor.user_stop_request = 1;
-                    g_sensor.restart_delay     = 0;
-                    g_sensor.grace             = 0;
+
                     if (!g_sensor.alarm_active) {
+                        /* 泵正在运行 → 用户主动远程停止 */
+                        g_sensor.user_stop_request = 1;
+                        g_sensor.restart_delay     = 0;
+                        g_sensor.grace             = 0;
                         g_sensor.alarm_reason       = ALARM_REASON_REMOTE;
                         g_sensor.alarm_active       = 1;
                         g_sensor.alarm_trigger_tick = rt_tick_get();
                         rt_mutex_release(&g_sensor_mutex);
                         rt_kprintf("[ALARM] >>> remote stop <<<\n");
                         alarm_start();  /* 统一入口，保持消抖状态一致 */
+
+                    } else if (g_sensor.vib_alarm || g_sensor.temp_alarm || g_sensor.cur_alarm) {
+                        /* 传感器报警已激活 → 此 cmd=0x00 是 ESP32 对 pump_state=0
+                         * 的反馈回显，非用户远程操作。不修改任何状态（不设
+                         * user_stop_request、不追加 REMOTE 位），保留原始报警原因，
+                         * 确保传感器恢复后 try_clear_alarm 能正常解警。
+                         * 注意：必须用传感器标志位而非 alarm_reason 位来判断，
+                         * 因为 try_clear_alarm 的二次确认路径会清零 alarm_reason
+                         * 但不清零传感器标志，用 alarm_reason 会导致此分支失效。 */
+                        rt_mutex_release(&g_sensor_mutex);
+                        LOG_D("Remote STOP ignored: sensor alarm active"
+                              " (vib=%d temp=%d cur=%d)",
+                              g_sensor.vib_alarm, g_sensor.temp_alarm,
+                              g_sensor.cur_alarm);
+
                     } else {
-                        /* 泵已在报警中。若报警由 LCD 本地按钮触发，此 cmd=0x00
-                         * 是 ESP32 pump_state 反馈同步的回显，非用户远程操作，
-                         * 不追加 REMOTE 位，避免原因显示为"本地+远程"的混乱。
-                         * 若是纯传感器报警或网页端主动停止，则正常追加 REMOTE。 */
+                        /* 已在报警中，非传感器原因（本地按钮或之前的远程停止）。
+                         * 若报警由 LCD 本地按钮触发，不追加 REMOTE 位。 */
+                        g_sensor.user_stop_request = 1;
+                        g_sensor.restart_delay     = 0;
+                        g_sensor.grace             = 0;
                         if (!(g_sensor.alarm_reason & ALARM_REASON_LOCAL)) {
                             g_sensor.alarm_reason |= ALARM_REASON_REMOTE;
                         }
