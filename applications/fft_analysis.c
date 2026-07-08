@@ -27,6 +27,7 @@ static pump_diag_config_t g_diag_config;
 static float32_t g_fft_input[FFT_BUF_SIZE];
 static float32_t g_fft_output[FFT_SIZE];
 static float32_t g_magnitude[MAG_BUF_SIZE];
+static float32_t g_hann_window[FFT_SIZE];       /* Hann 窗，抑制频谱泄露 */
 static arm_rfft_fast_instance_f32 g_fft_instance;
 
 static int g_fft_initialized = 0;
@@ -44,8 +45,14 @@ static int fft_ensure_init(void)
         LOG_E("CMSIS-DSP RFFT init failed: %d", status);
         return -1;
     }
+    /* 生成 Hann 窗: w[i] = 0.5 * (1 - cos(2π·i / (N-1)))
+     * 抑制矩形窗的 -13dB 旁瓣泄露至 -31dB */
+    for (uint32_t i = 0; i < FFT_SIZE; i++) {
+        g_hann_window[i] = 0.5f * (1.0f - arm_cos_f32(2.0f * PI * i / (FFT_SIZE - 1)));
+    }
+
     g_fft_initialized = 1;
-    LOG_I("FFT engine ready: size=%d, fs=%.0fHz, res=%.2fHz",
+    LOG_I("FFT engine ready: size=%d, fs=%.0fHz, res=%.2fHz (Hann window)",
           FFT_SIZE, (double)g_diag_config.sample_rate_hz, (double)FREQ_RESOLUTION);
     return 0;
 }
@@ -66,7 +73,7 @@ static int axis_fft(const float32_t *samples, uint32_t len, float32_t *mag_out)
     float32_t mean = sum / (float32_t)len;
 
     for (uint32_t i = 0; i < len; i++) {
-        g_fft_input[2 * i]     = samples[i] - mean;
+        g_fft_input[2 * i]     = (samples[i] - mean) * g_hann_window[i];
         g_fft_input[2 * i + 1] = 0.0f;
     }
 
