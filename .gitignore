@@ -46,3 +46,8 @@ PUMP-1_作品报告.docx
 *.docx
 generate_report.js
 diagrams/
+
+# === 本地工具目录 ===
+.codegraph/
+.claude/
+STM32F407ZGT6/
