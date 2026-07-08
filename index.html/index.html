@@ -1,0 +1,1753 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>水泵预测性维护 - 实时监控</title>
+    <script src="https://unpkg.com/mqtt@4.3.7/dist/mqtt.min.js"></script>
+    <script>
+        if (typeof mqtt === 'undefined') {
+            document.write('<script src="https://cdn.jsdelivr.net/npm/mqtt@4.3.7/dist/mqtt.min.js"><\/script>');
+        }
+    </script>
+    <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.min.js"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <style>
+        /* ============================================================
+           DESIGN TOKENS — 工业物联网 · 玻璃拟态 · 暗色主题
+           ============================================================ */
+        :root {
+            --bg-deep:    #060b14;
+            --bg-surface: #0b1220;
+            --bg-card:    rgba(255,255,255,0.025);
+            --border-subtle: rgba(255,255,255,0.05);
+            --border-card:   rgba(255,255,255,0.08);
+            --border-hover:  rgba(255,255,255,0.14);
+
+            --accent:     #06b6d4;
+            --accent-dim: rgba(6,182,212,0.15);
+            --blue:       #3b82f6;
+            --blue-dim:   rgba(59,130,246,0.12);
+            --green:      #10b981;
+            --green-dim:  rgba(16,185,129,0.12);
+            --amber:      #f59e0b;
+            --amber-dim:  rgba(245,158,11,0.15);
+            --red:        #ef4444;
+            --red-dim:    rgba(239,68,68,0.12);
+            --purple:     #a855f7;
+            --pink:       #ec4899;
+
+            --text-primary:   #f1f5f9;
+            --text-secondary: #94a3b8;
+            --text-muted:     #64748b;
+
+            --radius-sm: 10px;
+            --radius-md: 16px;
+            --radius-lg: 22px;
+            --radius-xl: 28px;
+
+            --shadow-card: 0 1px 2px rgba(0,0,0,0.4), 0 4px 16px rgba(0,0,0,0.2);
+            --shadow-glow: 0 0 30px rgba(6,182,212,0.08);
+
+            --font-mono: 'JetBrains Mono', 'SF Mono', 'Cascadia Code', 'Consolas', monospace;
+            --font-sans: 'Inter', 'SF Pro Display', 'Segoe UI', system-ui, sans-serif;
+
+            --safe-bottom: env(safe-area-inset-bottom, 12px);
+        }
+
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+
+        body {
+            font-family: var(--font-sans);
+            background: var(--bg-deep);
+            color: var(--text-primary);
+            min-height: 100vh;
+            min-height: 100dvh;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            -webkit-font-smoothing: antialiased;
+            -moz-osx-font-smoothing: grayscale;
+            overflow-x: hidden;
+            padding-bottom: calc(80px + var(--safe-bottom));
+        }
+
+        /* ── 背景氛围光晕 ── */
+        body::before {
+            content: '';
+            position: fixed; inset: 0; z-index: 0; pointer-events: none;
+            background:
+                radial-gradient(ellipse 80% 60% at 20% 10%, rgba(6,182,212,0.04) 0%, transparent 60%),
+                radial-gradient(ellipse 60% 50% at 80% 80%, rgba(139,92,246,0.03) 0%, transparent 60%),
+                radial-gradient(ellipse 50% 40% at 50% 50%, rgba(59,130,246,0.02) 0%, transparent 50%);
+        }
+
+        /* ============================================================
+           LOGIN OVERLAY
+           ============================================================ */
+        #loginOverlay {
+            position: fixed; inset: 0; z-index: 9999;
+            background: var(--bg-deep);
+            display: flex; justify-content: center; align-items: center;
+        }
+        #loginOverlay::before {
+            content: '';
+            position: absolute; inset: 0; pointer-events: none;
+            background:
+                radial-gradient(ellipse 60% 50% at 50% 30%, rgba(6,182,212,0.06) 0%, transparent 60%),
+                radial-gradient(ellipse 40% 40% at 50% 70%, rgba(59,130,246,0.04) 0%, transparent 50%);
+        }
+        .login-card {
+            position: relative; z-index: 1;
+            background: var(--bg-card);
+            backdrop-filter: blur(24px);
+            -webkit-backdrop-filter: blur(24px);
+            border: 1px solid var(--border-card);
+            border-radius: var(--radius-xl);
+            padding: 48px 36px 36px;
+            text-align: center;
+            width: 90%;
+            max-width: 380px;
+            box-shadow: var(--shadow-card), var(--shadow-glow);
+        }
+        .login-card .logo-icon {
+            width: 64px; height: 64px; margin: 0 auto 20px;
+            background: linear-gradient(135deg, var(--accent), #0891b2);
+            border-radius: 18px;
+            display: flex; align-items: center; justify-content: center;
+            font-size: 28px; color: #fff;
+            box-shadow: 0 8px 32px rgba(6,182,212,0.2);
+        }
+        .login-card h2 {
+            margin-bottom: 8px;
+            font-size: 1.35rem; font-weight: 600; letter-spacing: -0.02em;
+            color: var(--text-primary);
+        }
+        .login-card .subtitle {
+            font-size: 0.8rem; color: var(--text-muted); margin-bottom: 28px;
+        }
+        .login-card input {
+            width: 100%; padding: 14px 16px;
+            border-radius: var(--radius-md);
+            border: 1px solid var(--border-card);
+            background: rgba(0,0,0,0.3);
+            color: #fff; margin-bottom: 20px; text-align: center;
+            font-size: 1rem; font-family: var(--font-mono); letter-spacing: 0.3em;
+            transition: all 0.25s ease;
+        }
+        .login-card input:focus {
+            outline: none;
+            border-color: var(--accent);
+            box-shadow: 0 0 0 4px var(--accent-dim);
+        }
+        .login-card button {
+            width: 100%; padding: 14px; border: none;
+            border-radius: var(--radius-md);
+            background: linear-gradient(135deg, var(--accent), #0891b2);
+            color: #fff; font-weight: 600; cursor: pointer;
+            font-size: 1rem; letter-spacing: 0.02em;
+            transition: all 0.25s ease;
+            box-shadow: 0 4px 20px rgba(6,182,212,0.25);
+        }
+        .login-card button:hover { transform: translateY(-1px); box-shadow: 0 6px 28px rgba(6,182,212,0.35); }
+        .login-card button:active { transform: translateY(0); }
+        .error-msg {
+            color: var(--red); margin-top: 14px; font-size: 0.85rem;
+            min-height: 20px; font-weight: 500;
+        }
+
+        /* ============================================================
+           MAIN DASHBOARD
+           ============================================================ */
+        .dashboard {
+            position: relative; z-index: 1;
+            width: 100%; max-width: 800px;
+            display: none;
+            padding: 0 16px;
+        }
+
+        /* ── 顶部导航栏 ── */
+        .topbar {
+            display: flex; align-items: center; justify-content: space-between;
+            padding: 14px 4px 10px;
+            position: sticky; top: 0; z-index: 10;
+            background: linear-gradient(180deg, var(--bg-deep) 70%, transparent);
+        }
+        .topbar .app-title {
+            display: flex; align-items: center; gap: 10px;
+        }
+        .topbar .app-icon {
+            width: 36px; height: 36px;
+            background: linear-gradient(135deg, var(--accent), #0891b2);
+            border-radius: 11px;
+            display: flex; align-items: center; justify-content: center;
+            font-size: 16px; color: #fff;
+        }
+        .topbar h1 {
+            font-size: 1.1rem; font-weight: 600; letter-spacing: -0.01em;
+            color: var(--text-primary);
+        }
+        .topbar .conn-dots {
+            display: flex; gap: 10px; align-items: center;
+        }
+        .conn-chip {
+            display: flex; align-items: center; gap: 5px;
+            font-size: 0.7rem; color: var(--text-muted);
+            background: var(--bg-card); border: 1px solid var(--border-subtle);
+            border-radius: 20px; padding: 4px 10px;
+        }
+        .conn-chip .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--red); }
+        .conn-chip .dot.on { background: var(--green); box-shadow: 0 0 6px var(--green); }
+
+        /* ── 通用卡片 ── */
+        .card {
+            background: var(--bg-card);
+            backdrop-filter: blur(20px);
+            -webkit-backdrop-filter: blur(20px);
+            border: 1px solid var(--border-card);
+            border-radius: var(--radius-lg);
+            padding: 18px;
+            transition: border-color 0.3s ease, box-shadow 0.3s ease;
+            box-shadow: var(--shadow-card);
+        }
+        .card:active { border-color: var(--border-hover); }
+
+        .card-header {
+            display: flex; align-items: center; gap: 8px;
+            margin-bottom: 14px;
+            font-size: 0.8rem; font-weight: 600; letter-spacing: 0.03em;
+            color: var(--text-secondary); text-transform: uppercase;
+        }
+        .card-header i { font-size: 0.85rem; color: var(--accent); }
+
+        /* ── KPI 大数字卡片 ── */
+        .kpi-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 10px;
+            margin-bottom: 10px;
+        }
+        .kpi-card {
+            background: var(--bg-card);
+            backdrop-filter: blur(20px);
+            -webkit-backdrop-filter: blur(20px);
+            border: 1px solid var(--border-card);
+            border-radius: var(--radius-lg);
+            padding: 16px 18px;
+            box-shadow: var(--shadow-card);
+            transition: border-color 0.3s ease;
+        }
+        .kpi-card:active { border-color: var(--border-hover); }
+        .kpi-label {
+            font-size: 0.7rem; font-weight: 600; letter-spacing: 0.05em;
+            color: var(--text-muted); text-transform: uppercase;
+            margin-bottom: 6px;
+            display: flex; align-items: center; gap: 6px;
+        }
+        .kpi-label i { font-size: 0.75rem; }
+        .kpi-value {
+            font-size: 2rem; font-weight: 700; letter-spacing: -0.03em;
+            font-family: var(--font-mono);
+            line-height: 1.1;
+        }
+        .kpi-unit {
+            font-size: 0.7rem; font-weight: 500; color: var(--text-muted);
+            margin-left: 2px;
+        }
+        .kpi-sub {
+            font-size: 0.7rem; color: var(--text-muted); margin-top: 2px;
+            font-family: var(--font-mono);
+        }
+
+        /* ── 泵状态环 ── */
+        .status-ring-wrap {
+            display: flex; align-items: center; gap: 16px;
+        }
+        .status-ring {
+            width: 80px; height: 80px; border-radius: 50%;
+            border: 3px solid var(--border-card);
+            display: flex; align-items: center; justify-content: center;
+            flex-shrink: 0;
+            font-size: 2rem;
+            transition: all 0.5s ease;
+        }
+        .status-ring.running { border-color: var(--green); box-shadow: 0 0 24px rgba(16,185,129,0.25); color: var(--green); }
+        .status-ring.stopped { border-color: var(--text-muted); color: var(--text-muted); }
+        .status-ring.fault { border-color: var(--red); box-shadow: 0 0 24px rgba(239,68,68,0.25); color: var(--red); }
+        .status-ring.warning { border-color: var(--amber); box-shadow: 0 0 24px rgba(245,158,11,0.2); color: var(--amber); }
+
+        .status-info { flex: 1; min-width: 0; }
+        .status-info .state-text { font-size: 1.1rem; font-weight: 600; }
+        .status-info .state-reason { font-size: 0.75rem; color: var(--text-muted); margin-top: 2px; }
+
+        /* ── 控制按钮 ── */
+        .btn-row { display: flex; gap: 10px; }
+        .btn {
+            flex: 1; padding: 14px 10px; border: none; border-radius: var(--radius-md);
+            color: #fff; font-weight: 600; font-size: 0.9rem;
+            cursor: pointer; letter-spacing: 0.02em;
+            display: flex; align-items: center; justify-content: center; gap: 8px;
+            transition: all 0.2s ease;
+        }
+        .btn:active { transform: scale(0.97); }
+        .btn-start {
+            background: linear-gradient(135deg, var(--green), #059669);
+            box-shadow: 0 4px 16px rgba(16,185,129,0.2);
+        }
+        .btn-stop {
+            background: linear-gradient(135deg, var(--red), #dc2626);
+            box-shadow: 0 4px 16px rgba(239,68,68,0.2);
+        }
+        .btn-outline {
+            background: transparent; border: 1px solid var(--border-card);
+            color: var(--text-secondary);
+            flex: 0.6; font-size: 0.78rem;
+        }
+        .btn-outline:active { background: rgba(255,255,255,0.04); }
+
+        /* ── 加速度条 ── */
+        .accel-bars { display: flex; flex-direction: column; gap: 8px; }
+        .accel-bar {
+            display: flex; align-items: center; gap: 10px;
+        }
+        .accel-bar .axis-tag {
+            width: 28px; height: 28px; border-radius: 8px;
+            display: flex; align-items: center; justify-content: center;
+            font-size: 0.7rem; font-weight: 700; color: #fff; flex-shrink: 0;
+        }
+        .axis-x-tag { background: #ef4444; }
+        .axis-y-tag { background: #10b981; }
+        .axis-z-tag { background: #3b82f6; }
+        .accel-bar .axis-val {
+            flex: 1; font-family: var(--font-mono); font-size: 1.1rem; font-weight: 600;
+            text-align: right;
+        }
+
+        /* ── 图表容器 ── */
+        .chart-box { width: 100%; height: 280px; }
+        .chart-box.tall { height: 320px; }
+
+        /* ── 故障统计 ── */
+        .fault-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 6px;
+        }
+        .fault-chip {
+            display: flex; justify-content: space-between; align-items: center;
+            padding: 8px 12px; border-radius: var(--radius-sm);
+            background: rgba(255,255,255,0.02);
+            border: 1px solid var(--border-subtle);
+            font-size: 0.8rem;
+        }
+        .fault-chip .fc-count {
+            font-family: var(--font-mono); font-weight: 700; font-size: 1rem;
+        }
+
+        /* ── 维修建议横幅 ── */
+        .maint-toast {
+            margin-top: 10px;
+            padding: 10px 14px;
+            background: var(--amber-dim);
+            border: 1px solid rgba(245,158,11,0.25);
+            border-radius: var(--radius-sm);
+            font-size: 0.8rem; color: var(--amber); font-weight: 500;
+            display: none;
+        }
+
+        /* ── 底部导航栏 ── */
+        .bottom-nav {
+            position: fixed; bottom: 0; left: 50%; transform: translateX(-50%);
+            width: 100%; max-width: 800px;
+            z-index: 100;
+            display: flex;
+            background: rgba(11,18,32,0.85);
+            backdrop-filter: blur(20px);
+            -webkit-backdrop-filter: blur(20px);
+            border-top: 1px solid var(--border-card);
+            padding: 6px 16px calc(6px + var(--safe-bottom));
+        }
+        .nav-item {
+            flex: 1; display: flex; flex-direction: column;
+            align-items: center; justify-content: center; gap: 3px;
+            padding: 8px 0; cursor: pointer;
+            font-size: 0.65rem; font-weight: 500; color: var(--text-muted);
+            transition: color 0.2s ease;
+            border: none; background: none;
+            -webkit-tap-highlight-color: transparent;
+        }
+        .nav-item.active { color: var(--accent); }
+        .nav-item i { font-size: 1.2rem; }
+
+        /* ── 设置面板（底部滑出） ── */
+        .sheet-overlay {
+            position: fixed; inset: 0; z-index: 200;
+            background: rgba(0,0,0,0.5);
+            display: none; justify-content: center; align-items: flex-end;
+        }
+        .sheet-overlay.show { display: flex; }
+        .sheet {
+            width: 100%; max-width: 800px;
+            max-height: 85vh; overflow-y: auto;
+            background: var(--bg-surface);
+            border: 1px solid var(--border-card);
+            border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+            padding: 24px 20px calc(24px + var(--safe-bottom));
+            box-shadow: 0 -8px 40px rgba(0,0,0,0.5);
+            animation: slideUp 0.3s ease;
+        }
+        @keyframes slideUp {
+            from { transform: translateY(100%); }
+            to { transform: translateY(0); }
+        }
+        .sheet h3 { font-size: 1rem; font-weight: 600; margin-bottom: 4px; }
+        .sheet .sheet-hint { font-size: 0.75rem; color: var(--text-muted); margin-bottom: 16px; }
+        .sheet .field-row { display: flex; flex-direction: column; gap: 12px; }
+        .sheet .field { display: flex; flex-direction: column; gap: 3px; }
+        .sheet .field label { font-size: 0.75rem; color: var(--text-secondary); font-weight: 500; }
+        .sheet .field input {
+            padding: 12px 14px; border-radius: var(--radius-sm);
+            border: 1px solid var(--border-card);
+            background: rgba(0,0,0,0.3); color: #fff; font-size: 0.95rem;
+            font-family: var(--font-mono);
+        }
+        .sheet .field input:focus {
+            outline: none; border-color: var(--accent);
+            box-shadow: 0 0 0 3px var(--accent-dim);
+        }
+        .sheet .field .hint {
+            font-size: 0.7rem; color: var(--text-muted);
+        }
+        .sheet .section-label {
+            text-align: center; font-size: 0.7rem; color: var(--accent);
+            padding: 8px 0 4px 0; letter-spacing: 2px;
+            border-top: 1px solid var(--border-subtle); margin-top: 4px;
+        }
+        .sheet .btn-row { margin-top: 16px; }
+        .sheet .btn-primary {
+            flex: 1; padding: 13px; border: none; border-radius: var(--radius-md);
+            background: var(--accent); color: #000; font-weight: 700;
+            font-size: 0.9rem; cursor: pointer;
+        }
+        .sheet .btn-ghost {
+            flex: 0.5; padding: 13px; border: 1px solid var(--border-card);
+            border-radius: var(--radius-md); background: transparent;
+            color: var(--text-secondary); font-size: 0.85rem; cursor: pointer;
+        }
+        .sheet .status-msg { font-size: 0.8rem; margin-top: 8px; min-height: 18px; }
+
+        /* ── 响应式 ── */
+        @media (min-width: 768px) {
+            .dashboard { padding: 0 24px; }
+            .kpi-grid { grid-template-columns: repeat(4, 1fr); }
+            .card { padding: 22px; }
+            .kpi-value { font-size: 2.2rem; }
+        }
+
+        /* ── 图表容器通用 ── */
+        .chart-container { width: 100%; }
+    </style>
+</head>
+<body>
+
+    <!-- ============================================================
+    LOGIN
+    ============================================================ -->
+    <div id="loginOverlay">
+        <div class="login-card">
+            <div class="logo-icon"><i class="fas fa-pump"></i></div>
+            <h2>水泵预测性维护</h2>
+            <p class="subtitle">PUMP Predictive Maintenance</p>
+            <input type="password" id="passwordInput" placeholder="输入访问密码" autofocus />
+            <button id="loginBtn" onclick="verifyPassword()">验证进入</button>
+            <div id="errorMessage" class="error-msg"></div>
+        </div>
+    </div>
+
+    <!-- ============================================================
+    MAIN DASHBOARD
+    ============================================================ -->
+    <div class="dashboard" id="mainDashboard">
+
+        <!-- ── 顶栏 ── -->
+        <div class="topbar">
+            <div class="app-title">
+                <div class="app-icon"><i class="fas fa-water"></i></div>
+                <h1>PUMP-1</h1>
+            </div>
+            <div class="conn-dots">
+                <div class="conn-chip"><span class="dot" id="mqttStatusDot"></span><span id="mqttStatusText">MQTT</span></div>
+                <div class="conn-chip"><span class="dot" id="espStatusDot"></span><span id="espStatusText">ESP32</span></div>
+                <div class="conn-chip"><span class="dot" id="mainStatusDot"></span><span id="mainStatusText">主控</span></div>
+            </div>
+        </div>
+
+        <!-- ── 泵状态 + 控制 ── -->
+        <div class="card" style="margin-bottom:10px;">
+            <div class="card-header"><i class="fas fa-heartbeat"></i> 设备状态</div>
+            <div class="status-ring-wrap">
+                <div class="status-ring" id="statusRing"><i class="fas fa-circle-notch"></i></div>
+                <div class="status-info">
+                    <div class="state-text" id="pumpStateText">等待数据...</div>
+                    <div class="state-reason" id="stopReasonBar"></div>
+                </div>
+            </div>
+            <div class="btn-row" style="margin-top:14px;">
+                <button id="btnStart" class="btn btn-start"><i class="fas fa-play"></i> 启动</button>
+                <button id="btnStop" class="btn btn-stop"><i class="fas fa-stop"></i> 停止</button>
+            </div>
+        </div>
+
+        <!-- ── KPI 指标 ── -->
+        <div class="kpi-grid">
+            <div class="kpi-card">
+                <div class="kpi-label"><i class="fas fa-thermometer-half" style="color:var(--amber);"></i> 温度</div>
+                <div class="kpi-value" id="tempDisplay" style="color:var(--text-primary);">--.-</div>
+                <div class="kpi-unit">°C</div>
+            </div>
+            <div class="kpi-card">
+                <div class="kpi-label"><i class="fas fa-bolt" style="color:var(--purple);"></i> 电流</div>
+                <div class="kpi-value" id="curVal" style="color:var(--text-primary);">--.--</div>
+                <div class="kpi-unit">A</div>
+                <div class="kpi-sub">电压 <span id="voltVal">--.--</span>V · 功率 <span id="powVal">--.--</span>W</div>
+            </div>
+            <div class="kpi-card">
+                <div class="kpi-label"><i class="fas fa-tachometer-alt" style="color:var(--red);"></i> 振动 X</div>
+                <div class="kpi-value" id="accelXVal" style="color:var(--red);">----</div>
+                <div class="kpi-sub">Y: <span id="accelYVal" style="color:var(--green);">----</span>  Z: <span id="accelZVal" style="color:var(--blue);">----</span></div>
+            </div>
+            <div class="kpi-card">
+                <div class="kpi-label"><i class="fas fa-clock" style="color:var(--blue);"></i> 运行时间</div>
+                <div class="kpi-value" id="runtimeDisplay" style="font-size:1.4rem; color:var(--green);">--h--m--s</div>
+                <div class="kpi-sub">诊断: <b id="faultNameDisplay" style="color:var(--green);">正常</b></div>
+            </div>
+        </div>
+
+        <!-- ── 振动波形 ── -->
+        <div class="card" style="margin-bottom:10px;">
+            <div class="card-header"><i class="fas fa-wave-square"></i> 振动波形 · 三轴加速度</div>
+            <div class="chart-box tall" id="vibWaveChart"></div>
+        </div>
+
+        <!-- ── 电流 + 温度波形 ── -->
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:10px;">
+            <div class="card">
+                <div class="card-header"><i class="fas fa-bolt"></i> 电流波形</div>
+                <div class="chart-box" id="curWaveChart"></div>
+            </div>
+            <div class="card">
+                <div class="card-header"><i class="fas fa-thermometer-half"></i> 温度波形</div>
+                <div class="chart-box" id="tempWaveChart"></div>
+            </div>
+        </div>
+
+        <!-- ── FFT 实时频谱 ── -->
+        <div class="card" style="margin-bottom:10px;">
+            <div class="card-header"><i class="fas fa-chart-bar"></i> FFT 实时频谱 <span style="font-weight:400;font-size:0.7rem;margin-left:auto;" id="fftRpmDisplay">RPM: --</span></div>
+            <div class="chart-box" id="fftChart" style="height:220px;"></div>
+            <div style="text-align:center;margin-top:4px;font-size:0.75rem;color:var(--amber);" id="fftDiagDisplay">诊断: --</div>
+        </div>
+
+        <!-- ── 故障统计 ── -->
+        <div class="card" style="margin-bottom:10px;">
+            <div class="card-header"><i class="fas fa-exclamation-triangle"></i> 故障与报警统计</div>
+            <div class="fault-grid">
+                <div class="fault-chip"><span>🔴 不平衡</span><span class="fc-count" id="fcImbalance" style="color:var(--amber);">0</span></div>
+                <div class="fault-chip"><span>🟠 不对中</span><span class="fc-count" id="fcMisalign" style="color:var(--amber);">0</span></div>
+                <div class="fault-chip"><span>🟡 汽蚀</span><span class="fc-count" id="fcCavitation" style="color:var(--amber);">0</span></div>
+                <div class="fault-chip"><span>🔵 轴承故障</span><span class="fc-count" id="fcBearing" style="color:var(--amber);">0</span></div>
+                <div class="fault-chip"><span>📳 振动报警</span><span class="fc-count" id="acVib" style="color:var(--red);">0</span></div>
+                <div class="fault-chip"><span>🌡️ 温度报警</span><span class="fc-count" id="acTemp" style="color:var(--red);">0</span></div>
+            </div>
+            <div class="maint-toast" id="maintBanner">
+                <i class="fas fa-tools"></i> <span id="maintText"></span>
+            </div>
+            <!-- 传感器状态 -->
+            <div style="display:flex; align-items:center; gap:8px; margin-top:12px; padding-top:10px; border-top:1px solid var(--border-subtle);">
+                <span class="status-dot" id="sensorStatusDot" style="width:8px;height:8px;border-radius:50%;background:var(--text-muted);display:inline-block;"></span>
+                <span id="sensorStatusText" style="font-size:0.75rem;color:var(--text-muted);">传感器：等待数据...</span>
+                <span style="font-size:0.7rem;color:var(--text-muted);margin-left:auto;" id="lastUpdate"></span>
+            </div>
+        </div>
+
+        <!-- ── 设备状态饼图（屏幕外，保持 ECharts 实例存活） ── -->
+        <div style="position:absolute;left:-9999px;top:0;opacity:0;pointer-events:none;"><div id="statusChart" style="width:200px;height:200px;"></div></div>
+
+        <!-- 隐形按钮（历史遗留，当前 JS 无绑定引用，可移除） -->
+        <div style="display:none;">
+            <button id="btnThreshold"></button>
+            <button id="btnFFTCfg"></button>
+            <button id="btnWiFi"></button>
+        </div>
+
+    </div>
+
+    <!-- ============================================================
+    BOTTOM NAV
+    ============================================================ -->
+    <nav class="bottom-nav" id="bottomNav" style="display:none;">
+        <button class="nav-item active" data-tab="monitor">
+            <i class="fas fa-chart-line"></i> 监控
+        </button>
+        <button class="nav-item" data-tab="settings">
+            <i class="fas fa-sliders-h"></i> 设置
+        </button>
+        <button class="nav-item" data-tab="about">
+            <i class="fas fa-info-circle"></i> 关于
+        </button>
+    </nav>
+
+    <!-- ============================================================
+    SETTINGS SHEET
+    ============================================================ -->
+    <div class="sheet-overlay" id="settingsSheet">
+        <div class="sheet" id="settingsSheetInner">
+            <h3 id="sheetTitle"><i class="fas fa-sliders-h"></i> 设置</h3>
+            <p class="sheet-hint" id="sheetHint"></p>
+            <div class="field-row" id="sheetFields"></div>
+            <div class="btn-row">
+                <button class="btn-primary" id="sheetSubmitBtn">应用</button>
+                <button class="btn-ghost" id="sheetCancelBtn">取消</button>
+            </div>
+            <div class="status-msg" id="sheetStatus"></div>
+        </div>
+    </div>
+
+    <!-- ============================================================
+    ABOUT SHEET
+    ============================================================ -->
+    <div class="sheet-overlay" id="aboutSheet">
+        <div class="sheet" style="text-align:center;">
+            <div style="width:56px;height:56px;margin:0 auto 14px;background:linear-gradient(135deg,var(--accent),#0891b2);border-radius:16px;display:flex;align-items:center;justify-content:center;font-size:24px;color:#fff;">
+                <i class="fas fa-water"></i>
+            </div>
+            <h3 style="margin-bottom:4px;">PUMP-1 预测性维护</h3>
+            <p style="font-size:0.8rem;color:var(--text-muted);margin-bottom:14px;">v2.0 · 全国嵌入式比赛</p>
+            <div style="font-size:0.75rem;color:var(--text-secondary);line-height:1.8;">
+                <p>STM32F407ZG + ESP32-S3</p>
+                <p>RT-Thread · LVGL · MQTT</p>
+                <p style="margin-top:8px;color:var(--text-muted);">© 2026 Embedded Contest Team</p>
+            </div>
+            <button class="btn-ghost" onclick="closeAbout()" style="margin-top:16px;width:100%;">关闭</button>
+        </div>
+    </div>
+
+    <!-- ==================== 主逻辑脚本 ==================== -->
+    <script>
+        // ==========================================
+        //  🔒 安全认证（SHA-256 哈希比对 + 1s 冷却防暴力破解）
+        // ==========================================
+        const DEFAULT_HASH = "549b63b4994ca8e1e3daafb3d8694cc1f4c12222b7069d51441250f076b04de5";
+        let storedHash = (function() {
+            try { return localStorage.getItem('pump_password_hash') || DEFAULT_HASH; }
+            catch(e) { return DEFAULT_HASH; }
+        })();
+        let lastAttemptTime = 0;
+
+        /* 纯 JS SHA-256 实现（兼容 file:// 协议，safe_add 防 32 位溢出） */
+        function sha256(s) {
+            function safe_add(x, y) { var lsw = (x & 0xFFFF) + (y & 0xFFFF); return ((x >> 16) + (y >> 16) + (lsw >> 16) << 16) | (lsw & 0xFFFF); }
+            function S(X, n) { return (X >>> n) | (X << (32 - n)); }
+            function R(X, n) { return (X >>> n); }
+            function Ch(x, y, z) { return (x & y) ^ (~x & z); }
+            function Maj(x, y, z) { return (x & y) ^ (x & z) ^ (y & z); }
+            function Sigma0(x) { return S(x,2) ^ S(x,13) ^ S(x,22); }
+            function Sigma1(x) { return S(x,6) ^ S(x,11) ^ S(x,25); }
+            function Gamma0(x) { return S(x,7) ^ S(x,18) ^ R(x,3); }
+            function Gamma1(x) { return S(x,17) ^ S(x,19) ^ R(x,10); }
+            var K = [0x428A2F98,0x71374491,0xB5C0FBCF,0xE9B5DBA5,0x3956C25B,0x59F111F1,0x923F82A4,0xAB1C5ED5,
+                     0xD807AA98,0x12835B01,0x243185BE,0x550C7DC3,0x72BE5D74,0x80DEB1FE,0x9BDC06A7,0xC19BF174,
+                     0xE49B69C1,0xEFBE4786,0xFC19DC6,0x240CA1CC,0x2DE92C6F,0x4A7484AA,0x5CB0A9DC,0x76F988DA,
+                     0x983E5152,0xA831C66D,0xB00327C8,0xBF597FC7,0xC6E00BF3,0xD5A79147,0x6CA6351,0x14292967,
+                     0x27B70A85,0x2E1B2138,0x4D2C6DFC,0x53380D13,0x650A7354,0x766A0ABB,0x81C2C92E,0x92722C85,
+                     0xA2BFE8A1,0xA81A664B,0xC24B8B70,0xC76C51A3,0xD192E819,0xD6990624,0xF40E3585,0x106AA070,
+                     0x19A4C116,0x1E376C08,0x2748774C,0x34B0BCB5,0x391C0CB3,0x4ED8AA4A,0x5B9CCA4F,0x682E6FF3,
+                     0x748F82EE,0x78A5636F,0x84C87814,0x8CC70208,0x90BEFFFA,0xA4506CEB,0xBEF9A3F7,0xC67178F2];
+            var chrsz = 8;
+            var bin = [], mask = (1 << chrsz) - 1;
+            for (var i = 0; i < s.length * chrsz; i += chrsz)
+                bin[i >> 5] |= (s.charCodeAt(i / chrsz) & mask) << (24 - i % 32);
+            var bitLen = s.length * chrsz;
+            bin[bitLen >> 5] |= 0x80 << (24 - bitLen % 32);
+            bin[((bitLen + 64 >> 9) << 4) + 15] = bitLen;
+            var H = [0x6A09E667,0xBB67AE85,0x3C6EF372,0xA54FF53A,0x510E527F,0x9B05688C,0x1F83D9AB,0x5BE0CD19];
+            var W = new Array(64), a, b, c, d, e, f, g, h, T1, T2;
+            for (var i = 0; i < bin.length; i += 16) {
+                a=H[0];b=H[1];c=H[2];d=H[3];e=H[4];f=H[5];g=H[6];h=H[7];
+                for (var j = 0; j < 64; j++) {
+                    if (j < 16) W[j] = bin[j + i];
+                    else W[j] = safe_add(safe_add(safe_add(Gamma1(W[j-2]), W[j-7]), Gamma0(W[j-15])), W[j-16]);
+                    T1 = safe_add(safe_add(safe_add(safe_add(h, Sigma1(e)), Ch(e,f,g)), K[j]), W[j]);
+                    T2 = safe_add(Sigma0(a), Maj(a,b,c));
+                    h=g; g=f; f=e; e=safe_add(d,T1); d=c; c=b; b=a; a=safe_add(T1,T2);
+                }
+                H[0]=safe_add(a,H[0]);H[1]=safe_add(b,H[1]);H[2]=safe_add(c,H[2]);H[3]=safe_add(d,H[3]);
+                H[4]=safe_add(e,H[4]);H[5]=safe_add(f,H[5]);H[6]=safe_add(g,H[6]);H[7]=safe_add(h,H[7]);
+            }
+            var hex = '0123456789abcdef', out = '';
+            for (var i = 0; i < H.length * 4; i++)
+                out += hex.charAt((H[i>>2] >> ((3-i%4)*8+4)) & 0xF) + hex.charAt((H[i>>2] >> ((3-i%4)*8)) & 0xF);
+            return out;
+        }
+
+        function verifyPassword() {
+            const now = Date.now();
+            const errorElement = document.getElementById('errorMessage');
+            const passwordInput = document.getElementById('passwordInput');
+
+            if (now - lastAttemptTime < 1000) {
+                errorElement.textContent = "⚠️ 请求过于频繁，请等待1秒后再试！";
+                return;
+            }
+            lastAttemptTime = now;
+
+            const inputPassword = passwordInput.value;
+            if (!inputPassword) {
+                errorElement.textContent = "❌ 密码不能为空！";
+                return;
+            }
+
+            if (sha256(inputPassword) === storedHash) {
+                document.getElementById('loginOverlay').style.display = 'none';
+                document.getElementById('mainDashboard').style.display = 'block';
+                document.getElementById('bottomNav').style.display = 'flex';
+                try { initCharts(); } catch(e) { console.error('[Login] initCharts error:', e); }
+                try { connectMQTT(); } catch(e) { console.error('[Login] connectMQTT error:', e); }
+            } else {
+                errorElement.textContent = "❌ 密码错误，拒绝访问！";
+                passwordInput.value = "";
+                passwordInput.focus();
+            }
+        }
+
+        // ==========================================
+        //  仪表盘逻辑
+        // ==========================================
+        const MQTT_BROKER = 'wss://broker.emqx.io:8084/mqtt';
+        const MQTT_TOPIC = '/pump/status';
+        const CTRL_TOPIC = '/pump/control';
+        const THRESHOLD_TOPIC = '/pump/threshold';
+        const WIFICFG_TOPIC = '/pump/wificonfig';
+
+        let currentThresholds = { vib: 1200000, cur_ma: 200, temp_dc: 270 };
+        let currentDiagConfig = {
+            rpm_min: 80, rpm_max: 1200,
+            cavitation_hf_ratio: 300, misalignment_2x1x_ratio: 70,
+            imbalance_2x1x_max: 25, bearing_freq_multiplier: 50,
+            bearing_amp_ratio: 150, harmonic_tolerance_hz: 30,
+            peak_prominence_min: 40, total_energy_threshold: 80000000,
+            harmonic_search_half_width_hz: 200, harmonic_search_min_hz: 400
+        };
+
+        /* WiFi 配置结果反馈 */
+        let lastWifiResult = 0;         /* 最近一次 WiFi 配置结果码: 0=无, 0x10=成功, 0x11=失败, 0x12=格式错误 */
+        let lastWifiResultTime = 0;     /* 结果时间戳 (秒) */
+        let wifiSendTime = 0;           /* 发送配置时的 Date.now() */
+
+        let statusChart, vibWaveChart, curWaveChart, tempWaveChart, fftChart;
+        const maxDataPoints = 50;
+        const waveData = { x: [], y: [], z: [], temp: [], cur: [] };
+
+        const ALARM_REASON_VIB   = 0x01;
+        const ALARM_REASON_TEMP  = 0x02;
+        const ALARM_REASON_CUR   = 0x04;
+        const ALARM_REASON_LOCAL = 0x08;
+        const SENSOR_FAULT_MPU6050 = 0x01;
+        const SENSOR_FAULT_DS18B20 = 0x02;
+        const SENSOR_FAULT_INA219  = 0x04;
+
+        const FAULT_NAMES = {
+            0: '正常', 1: '转子不平衡', 2: '轴不对中',
+            3: '汽蚀', 4: '', 5: '轴承故障'
+        };
+
+        let espOnline = false;
+        let mainOnline = false;
+        let lastEspMessageTime = 0;
+        let lastMainDataTime = 0;
+        const ESP_OFFLINE_TIMEOUT = 10000;
+        const MAIN_OFFLINE_TIMEOUT = 5000;
+        let offlineCheckTimer = null;
+
+        function resetDashboard() {
+            if(statusChart) {
+                statusChart.setOption({
+                    series: [{ data: [{ value: 1, name: '⚠️ 主控已离线' }], itemStyle: { color: '#64748b' } }]
+                });
+            }
+            document.getElementById('accelXVal').textContent = '----';
+            document.getElementById('accelYVal').textContent = '----';
+            document.getElementById('accelZVal').textContent = '----';
+            waveData.x = []; waveData.y = []; waveData.z = []; waveData.temp = []; waveData.cur = [];
+            if(vibWaveChart) {
+                vibWaveChart.setOption({
+                    xAxis: { data: [] },
+                    series: [ { data: [] }, { data: [] }, { data: [] } ]
+                });
+            }
+            if(curWaveChart) {
+                curWaveChart.setOption({
+                    xAxis: { data: [] },
+                    series: [ { data: [] } ]
+                });
+            }
+            if(tempWaveChart) {
+                tempWaveChart.setOption({
+                    xAxis: { data: [] },
+                    series: [ { data: [] } ]
+                });
+            }
+            document.getElementById('pumpStateText').textContent = '当前状态：未知 (主控离线)';
+            document.getElementById('pumpStateText').style.color = '#94a3b8';
+            document.getElementById('sensorStatusText').textContent = '传感器：未知 (主控离线)';
+            document.getElementById('sensorStatusText').style.color = '#64748b';
+            document.getElementById('sensorStatusDot').style.background = '#64748b';
+            document.getElementById('lastUpdate').textContent = '';
+            document.getElementById('tempDisplay').textContent = '--.-';
+            document.getElementById('tempDisplay').style.color = '#f1f5f9';
+            document.getElementById('curVal').textContent = '--.--';
+            document.getElementById('voltVal').textContent = '--.--';
+            document.getElementById('powVal').textContent = '--.--';
+            document.getElementById('stopReasonBar').textContent = '';
+            document.getElementById('fcImbalance').textContent = '0';
+            document.getElementById('fcMisalign').textContent = '0';
+            document.getElementById('fcCavitation').textContent = '0';
+            document.getElementById('fcBearing').textContent = '0';
+            document.getElementById('acVib').textContent = '0';
+            document.getElementById('acTemp').textContent = '0';
+            document.getElementById('runtimeDisplay').textContent = '--h--m--s';
+            document.getElementById('faultNameDisplay').textContent = '正常';
+            document.getElementById('faultNameDisplay').style.color = '#10b981';
+            document.getElementById('maintBanner').style.display = 'none';
+            /* 状态环 */
+            const ring = document.getElementById('statusRing');
+            ring.className = 'status-ring'; ring.innerHTML = '<i class="fas fa-circle-notch"></i>';
+        }
+
+        function setEspOnline(online) {
+            espOnline = online;
+            const dot = document.getElementById('espStatusDot');
+            const text = document.getElementById('espStatusText');
+            if (online) { dot.classList.add('on'); text.textContent = 'ESP32'; }
+            else { dot.classList.remove('on'); text.textContent = 'ESP32'; setMainOnline(false); }
+        }
+
+        function setMainOnline(online) {
+            if (mainOnline === online) return;
+            mainOnline = online;
+            const dot = document.getElementById('mainStatusDot');
+            const text = document.getElementById('mainStatusText');
+            if (online) { dot.classList.add('on'); text.textContent = '主控'; }
+            else { dot.classList.remove('on'); text.textContent = '主控'; resetDashboard(); }
+        }
+
+        function onEspMessage() { lastEspMessageTime = Date.now(); if (!espOnline) setEspOnline(true); }
+        function onMainData() { lastMainDataTime = Date.now(); if (!mainOnline) setMainOnline(true); }
+
+        function checkOffline() {
+            const now = Date.now();
+            if (espOnline && (now - lastEspMessageTime > ESP_OFFLINE_TIMEOUT)) { setEspOnline(false); }
+            if (espOnline && mainOnline && (now - lastMainDataTime > MAIN_OFFLINE_TIMEOUT)) { setMainOnline(false); }
+        }
+
+        function buildTimeLabels(arr) {
+            return arr.map((_, i) => {
+                if (i === arr.length - 1) return '现在';
+                return `-${arr.length - 1 - i}s`;
+            });
+        }
+
+        /* ── ECharts 暗色主题配置 ── */
+        function darkChartOpts(extra) {
+            return Object.assign({
+                tooltip: { trigger: 'axis', backgroundColor: 'rgba(11,18,32,0.95)', borderColor: 'rgba(255,255,255,0.08)', textStyle: { color: '#f1f5f9', fontSize: 11 } },
+                grid: { top: 10, right: 50, bottom: 24, left: 48 },
+                xAxis: { type: 'category', data: [], axisLine: { lineStyle: { color: 'rgba(255,255,255,0.06)' } }, axisTick: { show: false }, axisLabel: { color: '#64748b', fontSize: 9 } },
+                yAxis: { type: 'value', splitLine: { lineStyle: { color: 'rgba(255,255,255,0.04)' } }, axisLabel: { color: '#64748b', fontSize: 9 } }
+            }, extra);
+        }
+
+        function initCharts() {
+            /* ── 设备状态饼图（隐藏） ── */
+            statusChart = echarts.init(document.getElementById('statusChart'));
+            statusChart.setOption({
+                series: [{
+                    type: 'pie', radius: ['50%', '70%'], center: ['50%', '50%'],
+                    data: [{ value: 1, name: '等待连接' }],
+                    itemStyle: { color: '#64748b' },
+                    label: { fontSize: 14, color: '#f1f5f9' }
+                }]
+            });
+
+            /* ── 振动波形 ── */
+            vibWaveChart = echarts.init(document.getElementById('vibWaveChart'));
+            vibWaveChart.setOption(darkChartOpts({
+                grid: { top: 10, right: 55, bottom: 24, left: 52 },
+                yAxis: { type: 'value', name: 'ADC', nameTextStyle: { color: '#64748b', fontSize: 9 }, splitLine: { lineStyle: { color: 'rgba(255,255,255,0.04)' } }, axisLabel: { color: '#64748b', fontSize: 9 } },
+                series: [
+                    { name: 'X轴', type: 'line', data: [], smooth: true, symbol: 'none', lineStyle: { color: '#ef4444', width: 1.5 }, endLabel: { show: true, formatter: '{c}', color: '#ef4444', fontSize: 9, offset: [4,0] } },
+                    { name: 'Y轴', type: 'line', data: [], smooth: true, symbol: 'none', lineStyle: { color: '#10b981', width: 1.5 }, endLabel: { show: true, formatter: '{c}', color: '#10b981', fontSize: 9, offset: [4,0] } },
+                    { name: 'Z轴', type: 'line', data: [], smooth: true, symbol: 'none', lineStyle: { color: '#3b82f6', width: 1.5 }, endLabel: { show: true, formatter: '{c}', color: '#3b82f6', fontSize: 9, offset: [4,0] } }
+                ]
+            }));
+
+            /* ── 电流波形 ── */
+            curWaveChart = echarts.init(document.getElementById('curWaveChart'));
+            curWaveChart.setOption(darkChartOpts({
+                yAxis: { type: 'value', name: 'A', nameTextStyle: { color: '#64748b', fontSize: 9 }, splitLine: { lineStyle: { color: 'rgba(255,255,255,0.04)' } }, axisLabel: { color: '#64748b', fontSize: 9 } },
+                series: [{ name: '电流', type: 'line', data: [], smooth: true, symbol: 'none', lineStyle: { color: '#a855f7', width: 1.8 }, areaStyle: { color: 'rgba(168,85,247,0.06)' }, endLabel: { show: true, formatter: '{c}A', color: '#a855f7', fontSize: 10, offset: [4,0] } }]
+            }));
+
+            /* ── 温度波形 ── */
+            tempWaveChart = echarts.init(document.getElementById('tempWaveChart'));
+            tempWaveChart.setOption(darkChartOpts({
+                yAxis: { type: 'value', name: '°C', nameTextStyle: { color: '#64748b', fontSize: 9 }, splitLine: { lineStyle: { color: 'rgba(255,255,255,0.04)' } }, axisLabel: { color: '#64748b', fontSize: 9 } },
+                series: [{ name: '温度', type: 'line', data: [], smooth: true, symbol: 'none', lineStyle: { color: '#f59e0b', width: 1.8 }, areaStyle: { color: 'rgba(245,158,11,0.06)' }, endLabel: { show: true, formatter: '{c}°C', color: '#f59e0b', fontSize: 10, offset: [4,0] } }]
+            }));
+
+            /* ── FFT 实时频谱图（120 bin 柱状图，与 LCD 显示一致） ── */
+            fftChart = echarts.init(document.getElementById('fftChart'));
+            fftChart.setOption({
+                tooltip: { trigger: 'axis', backgroundColor: 'rgba(11,18,32,0.95)', borderColor: 'rgba(255,255,255,0.08)', textStyle: { color: '#f1f5f9', fontSize: 11 },
+                    formatter: function(params) { let p = params[0]; return '频率: ' + (p.dataIndex * 200 / 119).toFixed(1) + ' Hz<br/>幅值: ' + p.value; }
+                },
+                grid: { top: 8, right: 16, bottom: 24, left: 44 },
+                xAxis: { type: 'category',
+                    data: Array.from({length: 120}, function(_, i) { return (i % 20 === 0) ? (i * 200 / 119).toFixed(0) + 'Hz' : ''; }),
+                    axisLine: { lineStyle: { color: 'rgba(255,255,255,0.08)' } },
+                    axisLabel: { color: '#64748b', fontSize: 9, interval: 0 },
+                    axisTick: { alignWithLabel: true, show: false }
+                },
+                yAxis: { type: 'value', name: '幅值', nameTextStyle: { color: '#64748b', fontSize: 9 }, splitLine: { lineStyle: { color: 'rgba(255,255,255,0.04)' } }, axisLabel: { color: '#64748b', fontSize: 9 } },
+                series: [{ name: 'FFT频谱', type: 'bar', data: new Array(120).fill(0),
+                    barWidth: '100%', barCategoryGap: 0, barGap: 0,
+                    itemStyle: { color: '#06b6d4' }
+                }]
+            });
+        }
+
+        function updateCharts(data) {
+            document.getElementById('accelXVal').textContent = (data.acc_x ?? 0).toString();
+            document.getElementById('accelYVal').textContent = (data.acc_y ?? 0).toString();
+            document.getElementById('accelZVal').textContent = (data.acc_z ?? 0).toString();
+
+            let status = data.status || '未知';
+            let stopReason = data.stop_reason || '';
+            let color = '#f59e0b'; let stateText = status;
+            let ringClass = 'status-ring warning';
+
+            if (stopReason === '远程控制停止' || stopReason === '本地按钮停止') {
+                color = '#94a3b8'; stateText = '已停止';
+                ringClass = 'status-ring stopped';
+            } else if (status.includes('故障')) {
+                color = '#ef4444'; stateText = '故障报警';
+                ringClass = 'status-ring fault';
+            } else if (status.includes('运行')) {
+                color = '#10b981'; stateText = '运行中';
+                ringClass = 'status-ring running';
+            } else if (status.includes('停止')) {
+                color = '#94a3b8'; stateText = '已停止';
+                ringClass = 'status-ring stopped';
+            } else if (status.includes('传感器')) {
+                color = '#f59e0b'; stateText = status;
+                ringClass = 'status-ring warning';
+            }
+
+            /* 更新状态环 */
+            const ring = document.getElementById('statusRing');
+            ring.className = ringClass;
+            if (ringClass.includes('running')) ring.innerHTML = '<i class="fas fa-play"></i>';
+            else if (ringClass.includes('fault')) ring.innerHTML = '<i class="fas fa-exclamation"></i>';
+            else if (ringClass.includes('stopped')) ring.innerHTML = '<i class="fas fa-stop"></i>';
+            else ring.innerHTML = '<i class="fas fa-circle-notch"></i>';
+
+            if (data.vib_threshold !== undefined) {
+                currentThresholds.vib = data.vib_threshold;
+                currentThresholds.cur_ma = data.cur_threshold ?? 200;
+                currentThresholds.temp_dc = data.temp_threshold ?? 270;
+                /* 如果设置面板打开则实时更新显示 */
+                var el; el = document.getElementById('thrVibCur'); if (el) el.textContent = data.vib_threshold;
+                el = document.getElementById('thrCurCur'); if (el) el.textContent = ((data.cur_threshold ?? 200) / 1000).toFixed(3);
+                el = document.getElementById('thrTempCur'); if (el) el.textContent = ((data.temp_threshold ?? 270) / 10).toFixed(1);
+            }
+
+            if (data.rpm_1x_min_hz !== undefined) {
+                currentDiagConfig.rpm_min = data.rpm_1x_min_hz;
+                currentDiagConfig.rpm_max = data.rpm_1x_max_hz ?? 1200;
+                var rpmMinHz = (data.rpm_1x_min_hz / 10).toFixed(1);
+                var rpmMaxHz = ((data.rpm_1x_max_hz ?? 1200) / 10).toFixed(1);
+                var e2; e2 = document.getElementById('fftRpmMinCur'); if (e2) e2.textContent = rpmMinHz;
+                e2 = document.getElementById('fftRpmMaxCur'); if (e2) e2.textContent = rpmMaxHz;
+                e2 = document.getElementById('fftRpmMinRPM'); if (e2) e2.textContent = Math.round(rpmMinHz * 60);
+                e2 = document.getElementById('fftRpmMaxRPM'); if (e2) e2.textContent = Math.round(rpmMaxHz * 60);
+            }
+            /* 扩展诊断配置参数（undefined 表示主控端尚未上报，逐字段回退默认值） */
+            /* ponytail: ?? 代替 || — 0 是合法参数值，不应被默认值覆盖 */
+            if (data.cavitation_hf_ratio !== undefined) {
+                currentDiagConfig.cavitation_hf_ratio = data.cavitation_hf_ratio ?? 300;
+                currentDiagConfig.misalignment_2x1x_ratio = data.misalignment_2x1x_ratio ?? 70;
+                currentDiagConfig.imbalance_2x1x_max = data.imbalance_2x1x_max ?? 25;
+                currentDiagConfig.bearing_freq_multiplier = data.bearing_freq_multiplier ?? 50;
+                currentDiagConfig.bearing_amp_ratio = data.bearing_amp_ratio ?? 150;
+                currentDiagConfig.harmonic_tolerance_hz = data.harmonic_tolerance_hz ?? 30;
+                currentDiagConfig.peak_prominence_min = data.peak_prominence_min ?? 40;
+                currentDiagConfig.total_energy_threshold = data.total_energy_threshold ?? 80000000;
+                currentDiagConfig.harmonic_search_half_width_hz = data.harmonic_search_half_width_hz ?? 200;
+                currentDiagConfig.harmonic_search_min_hz = data.harmonic_search_min_hz ?? 400;
+            }
+
+            /* ── WiFi 配置结果反馈 ── */
+            if (data.wifi_result !== undefined && data.wifi_result !== 0) {
+                lastWifiResult = data.wifi_result;
+                lastWifiResultTime = data.wifi_result_time || 0;
+                /* 若 WiFi 设置面板已打开且刚刚发送过配置，显示结果 */
+                if (currentSheet === 'wifi') {
+                    updateWiFiResultUI();
+                }
+            }
+
+            let tempRaw = data.temp ?? 0;
+            let tempC = (tempRaw / 10).toFixed(1);
+            let tempThr = currentThresholds.temp_dc;
+            let tempEl = document.getElementById('tempDisplay');
+            tempEl.textContent = tempC;
+            tempEl.style.color = (tempRaw >= tempThr) ? '#ef4444' : '#f1f5f9';
+
+            document.getElementById('curVal').textContent = ((data.cur_ma ?? 0) / 1000).toFixed(3);
+            document.getElementById('voltVal').textContent = ((data.voltage_mv ?? 0) / 1000).toFixed(2);
+            document.getElementById('powVal').textContent = ((data.power_mw ?? 0) / 1000).toFixed(2);
+
+            waveData.x.push(data.acc_x || 0);
+            waveData.y.push(data.acc_y || 0);
+            waveData.z.push(data.acc_z || 0);
+            waveData.temp.push(parseFloat(tempC));
+            waveData.cur.push((data.cur_ma ?? 0) / 1000);
+            while (waveData.x.length > maxDataPoints) {
+                waveData.x.shift(); waveData.y.shift(); waveData.z.shift();
+                waveData.temp.shift(); waveData.cur.shift();
+            }
+
+            const timeLabels = buildTimeLabels(waveData.x);
+
+            vibWaveChart.setOption({
+                xAxis: { data: timeLabels },
+                series: [{ data: [...waveData.x] }, { data: [...waveData.y] }, { data: [...waveData.z] }]
+            });
+            curWaveChart.setOption({ xAxis: { data: timeLabels }, series: [{ data: [...waveData.cur] }] });
+            tempWaveChart.setOption({ xAxis: { data: timeLabels }, series: [{ data: [...waveData.temp] }] });
+
+            /* ── FFT 频谱图更新（120 bin 真实频谱数据） ── */
+            let spectrum = data.fft_spectrum;
+            if (spectrum && Array.isArray(spectrum) && spectrum.length === 120) {
+                fftChart.setOption({ series: [{ data: spectrum }] });
+            }
+            /* RPM 显示 */
+            let fftRpm = data.fft_last_rpm ?? 0;
+            document.getElementById('fftRpmDisplay').textContent = fftRpm > 0 ? ('RPM: ' + fftRpm) : 'RPM: --';
+            /* FFT 诊断 */
+            let fType = data.fault_type ?? 0;
+            let fName = FAULT_NAMES[fType] || '正常';
+            let diagEl = document.getElementById('fftDiagDisplay');
+            diagEl.textContent = '诊断: ' + fName;
+            diagEl.style.color = (fType > 0) ? '#ef4444' : '#10b981';
+
+            /* ── 停机原因 ── */
+            let alarmR = data.alarm_reason ?? 0;
+            let faultType = data.fault_type ?? 0;
+            stopReason = data.stop_reason || '';
+            let reasons = [];
+            if (alarmR & ALARM_REASON_VIB) {
+                let faultName = FAULT_NAMES[faultType] || '振动异常';
+                reasons.push('振动异常(' + faultName + ')');
+            }
+            if (alarmR & ALARM_REASON_TEMP) reasons.push('温度过高');
+            if (alarmR & ALARM_REASON_CUR)  reasons.push('空转保护');
+            let reasonEl = document.getElementById('stopReasonBar');
+            if (reasons.length > 0) {
+                reasonEl.textContent = '停机原因: ' + reasons.join(' + ');
+                reasonEl.style.color = '#ef4444';
+            } else if (stopReason) {
+                reasonEl.textContent = '停机原因: ' + stopReason;
+                reasonEl.style.color = (stopReason === '传感器报警停机') ? '#ef4444' : '#f59e0b';
+            } else if (status.includes('停止')) {
+                reasonEl.textContent = '停机原因: 远程控制停止';
+                reasonEl.style.color = '#f59e0b';
+            } else if (status.includes('故障')) {
+                reasonEl.textContent = '停机原因: 传感器报警停机';
+                reasonEl.style.color = '#ef4444';
+            } else {
+                reasonEl.textContent = '';
+            }
+
+            let pumpStateEl = document.getElementById('pumpStateText');
+            if (faultType > 0 && faultType <= 5) {
+                let faultName = FAULT_NAMES[faultType];
+                if (!(alarmR & ALARM_REASON_VIB) && !status.includes('故障') && !status.includes('停止')) {
+                    pumpStateEl.textContent = '当前状态：' + stateText + ' (FFT: ' + faultName + ')';
+                    pumpStateEl.style.color = '#f59e0b';
+                }
+            }
+
+            /* ── 故障统计 ── */
+            let fcImb = data.fc_imbalance ?? 0;
+            let fcMis = data.fc_misalign ?? 0;
+            let fcCav = data.fc_cavitation ?? 0;
+            let fcBrg = data.fc_bearing ?? 0;
+            document.getElementById('fcImbalance').textContent = fcImb;
+            document.getElementById('fcMisalign').textContent = fcMis;
+            document.getElementById('fcCavitation').textContent = fcCav;
+            document.getElementById('fcBearing').textContent = fcBrg;
+            document.getElementById('acVib').textContent = data.ac_vib ?? 0;
+            document.getElementById('acTemp').textContent = data.ac_temp ?? 0;
+
+            /* ── 维修建议（基于 FFT 持续诊断 suggestion_fault） ── */
+            const SUGGESTION_MAP = {
+                1: '建议检查叶轮平衡',
+                2: '建议检查联轴器对中',
+                3: '建议检查进口压力或液位',
+                5: '建议维修或更换轴承'
+            };
+            let suggestionFault = data.suggestion_fault ?? 0;
+            let maintBanner = document.getElementById('maintBanner');
+            if (SUGGESTION_MAP[suggestionFault]) {
+                document.getElementById('maintText').textContent = SUGGESTION_MAP[suggestionFault];
+                maintBanner.style.display = 'block';
+            } else {
+                maintBanner.style.display = 'none';
+            }
+
+            let rt = data.runtime_s ?? 0;
+            let h = Math.floor(rt / 3600), m = Math.floor((rt % 3600) / 60), s = rt % 60;
+            document.getElementById('runtimeDisplay').textContent = h + 'h' + m + 'm' + s + 's';
+
+            fName = FAULT_NAMES[faultType] || '未知';
+            let fEl = document.getElementById('faultNameDisplay');
+            fEl.textContent = fName;
+            fEl.style.color = (faultType > 0) ? '#ef4444' : '#10b981';
+
+            const now = new Date().toLocaleTimeString();
+            document.getElementById('lastUpdate').textContent = now;
+            document.getElementById('pumpStateText').textContent = '当前状态：' + stateText;
+            document.getElementById('pumpStateText').style.color = color;
+        }
+
+        // ==========================================
+        //  底部导航 & 设置面板
+        // ==========================================
+        let currentSheet = null; /* 'threshold' | 'fft' | 'wifi' | 'password' */
+
+        document.querySelectorAll('#bottomNav .nav-item').forEach(btn => {
+            btn.addEventListener('click', function() {
+                document.querySelectorAll('#bottomNav .nav-item').forEach(b => b.classList.remove('active'));
+                this.classList.add('active');
+                const tab = this.dataset.tab;
+                if (tab === 'monitor') { closeAllSheets(); }
+                else if (tab === 'settings') { openSettingsMenu(); }
+                else if (tab === 'about') { openAbout(); }
+            });
+        });
+
+        function closeAllSheets() {
+            document.getElementById('settingsSheet').classList.remove('show');
+            document.getElementById('aboutSheet').classList.remove('show');
+            currentSheet = null;
+        }
+
+        function openAbout() {
+            closeAllSheets();
+            document.getElementById('aboutSheet').classList.add('show');
+        }
+
+        function closeAbout() {
+            document.getElementById('aboutSheet').classList.remove('show');
+            document.querySelector('#bottomNav [data-tab="monitor"]').click();
+        }
+
+        function openSettingsMenu() {
+            closeAllSheets();
+            /* 简易菜单：显示四个选项 */
+            const sheet = document.getElementById('settingsSheet');
+            const title = document.getElementById('sheetTitle');
+            const hint = document.getElementById('sheetHint');
+            const fields = document.getElementById('sheetFields');
+            const submitBtn = document.getElementById('sheetSubmitBtn');
+            const cancelBtn = document.getElementById('sheetCancelBtn');
+            const statusEl = document.getElementById('sheetStatus');
+
+            title.innerHTML = '<i class="fas fa-sliders-h"></i> 设置';
+            hint.textContent = '选择要配置的项目';
+            statusEl.textContent = '';
+
+            fields.innerHTML = `
+                <button class="btn-outline" onclick="openThresholdSheet()" style="width:100%;padding:14px;text-align:left;font-size:0.9rem;margin-bottom:8px;">
+                    <i class="fas fa-sliders-h"></i> 报警阈值设置
+                </button>
+                <button class="btn-outline" onclick="openFFTSheet()" style="width:100%;padding:14px;text-align:left;font-size:0.9rem;margin-bottom:8px;">
+                    <i class="fas fa-wave-square"></i> FFT 诊断配置
+                </button>
+                <button class="btn-outline" onclick="openWiFiSheet()" style="width:100%;padding:14px;text-align:left;font-size:0.9rem;margin-bottom:8px;">
+                    <i class="fas fa-wifi"></i> WiFi 设置
+                </button>
+                <button class="btn-outline" onclick="openPasswordSheet()" style="width:100%;padding:14px;text-align:left;font-size:0.9rem;">
+                    <i class="fas fa-lock"></i> 修改登录密码
+                </button>
+            `;
+            submitBtn.style.display = 'none';
+            cancelBtn.textContent = '关闭';
+            cancelBtn.onclick = () => {
+                closeAllSheets();
+                document.querySelector('#bottomNav [data-tab="monitor"]').click();
+            };
+
+            sheet.classList.add('show');
+        }
+
+        function openThresholdSheet() {
+            const title = document.getElementById('sheetTitle');
+            const hint = document.getElementById('sheetHint');
+            const fields = document.getElementById('sheetFields');
+            const submitBtn = document.getElementById('sheetSubmitBtn');
+            const cancelBtn = document.getElementById('sheetCancelBtn');
+            const statusEl = document.getElementById('sheetStatus');
+
+            title.innerHTML = '<i class="fas fa-sliders-h"></i> 报警阈值';
+            hint.textContent = '修改后点击"应用"即刻生效';
+            statusEl.textContent = '';
+            currentSheet = 'threshold';
+
+            fields.innerHTML = `
+                <div class="field">
+                    <label>振动阈值 (加速度平方和)</label>
+                    <input type="number" id="thrVib" placeholder="1200000" min="100000" max="100000000" step="10000" value="${currentThresholds.vib}">
+                    <span class="hint">当前: <b id="thrVibCur">${currentThresholds.vib}</b></span>
+                </div>
+                <div class="field">
+                    <label>电流阈值 (A)</label>
+                    <input type="number" id="thrCur" placeholder="0.200" min="0.001" max="10.000" step="0.001" value="${(currentThresholds.cur_ma / 1000).toFixed(3)}">
+                    <span class="hint">当前: <b id="thrCurCur">${(currentThresholds.cur_ma / 1000).toFixed(3)}</b> A</span>
+                </div>
+                <div class="field">
+                    <label>温度阈值 (°C)</label>
+                    <input type="number" id="thrTemp" placeholder="27.0" min="0" max="125" step="0.1" value="${(currentThresholds.temp_dc / 10).toFixed(1)}">
+                    <span class="hint">当前: <b id="thrTempCur">${(currentThresholds.temp_dc / 10).toFixed(1)}</b> °C</span>
+                </div>
+            `;
+            submitBtn.style.display = 'block';
+            submitBtn.textContent = '应用阈值';
+            submitBtn.onclick = submitThreshold;
+            cancelBtn.textContent = '返回';
+            cancelBtn.onclick = openSettingsMenu;
+        }
+
+        function openFFTSheet() {
+            const title = document.getElementById('sheetTitle');
+            const hint = document.getElementById('sheetHint');
+            const fields = document.getElementById('sheetFields');
+            const submitBtn = document.getElementById('sheetSubmitBtn');
+            const cancelBtn = document.getElementById('sheetCancelBtn');
+            const statusEl = document.getElementById('sheetStatus');
+
+            title.innerHTML = '<i class="fas fa-wave-square"></i> 诊断参数配置';
+            hint.textContent = '适配不同水泵类型，修改后点击"应用全部配置"提交';
+            statusEl.textContent = '';
+            currentSheet = 'fft';
+
+            const d = currentDiagConfig;
+            const rpmMinHz = (d.rpm_min / 10).toFixed(1);
+            const rpmMaxHz = (d.rpm_max / 10).toFixed(1);
+
+            fields.innerHTML = `
+                <div class="section-label">━ 基频搜索范围 ━</div>
+                <div class="field">
+                    <label>1X基频下限 (Hz)</label>
+                    <input type="number" id="fftRpmMin" placeholder="8.0" min="0.1" max="200" step="0.1" value="${rpmMinHz}">
+                    <span class="hint">当前: <b id="fftRpmMinCur">${rpmMinHz}</b> Hz (≈ <b id="fftRpmMinRPM">${Math.round(rpmMinHz*60)}</b> RPM)</span>
+                </div>
+                <div class="field">
+                    <label>1X基频上限 (Hz)</label>
+                    <input type="number" id="fftRpmMax" placeholder="120.0" min="0.1" max="200" step="0.1" value="${rpmMaxHz}">
+                    <span class="hint">当前: <b id="fftRpmMaxCur">${rpmMaxHz}</b> Hz (≈ <b id="fftRpmMaxRPM">${Math.round(rpmMaxHz*60)}</b> RPM)</span>
+                </div>
+
+                <div class="section-label">━ 故障判断阈值 ━</div>
+                <div class="field">
+                    <label>汽蚀比值 (>此值触发)</label>
+                    <input type="number" id="diagCav" placeholder="0.300" min="0.050" max="0.950" step="0.001" value="${(d.cavitation_hf_ratio/1000).toFixed(3)}">
+                    <span class="hint">非谐波能量占比，默认 0.300</span>
+                </div>
+                <div class="field">
+                    <label>不对中2X/1X比值 (>触发)</label>
+                    <input type="number" id="diagMis" placeholder="0.70" min="0.10" max="5.00" step="0.01" value="${(d.misalignment_2x1x_ratio/100).toFixed(2)}">
+                    <span class="hint">2X/1X超过此值判断为不对中，默认 0.70</span>
+                </div>
+                <div class="field">
+                    <label>不平衡2X/1X上限 (<触发)</label>
+                    <input type="number" id="diagImb" placeholder="0.25" min="0.05" max="2.00" step="0.01" value="${(d.imbalance_2x1x_max/100).toFixed(2)}">
+                    <span class="hint">2X/1X低于此值判断为不平衡，默认 0.25</span>
+                </div>
+                <div class="field">
+                    <label>总能量底噪阈值</label>
+                    <input type="number" id="diagTE" placeholder="80000000" min="1000000" max="500000000" step="1000000" value="${d.total_energy_threshold}">
+                    <span class="hint">低于此值视为静止/噪声，默认 80,000,000</span>
+                </div>
+
+                <div class="section-label">━ 轴承检测参数 ━</div>
+                <div class="field">
+                    <label>轴承频率倍数 (×1X)</label>
+                    <input type="number" id="diagBmul" placeholder="5.0" min="1.0" max="20.0" step="0.1" value="${(d.bearing_freq_multiplier/10).toFixed(1)}">
+                    <span class="hint">轴承搜索起始=1X×N，默认 5.0</span>
+                </div>
+                <div class="field">
+                    <label>轴承幅度比 (×1X峰)</label>
+                    <input type="number" id="diagBamp" placeholder="0.150" min="0.050" max="1.000" step="0.001" value="${(d.bearing_amp_ratio/1000).toFixed(3)}">
+                    <span class="hint">轴承峰>1X峰×此比例时触发，默认 0.150</span>
+                </div>
+                <div class="field">
+                    <label>谐波容差 (Hz)</label>
+                    <input type="number" id="diagHtol" placeholder="3.0" min="0.5" max="20.0" step="0.1" value="${(d.harmonic_tolerance_hz/10).toFixed(1)}">
+                    <span class="hint">谐波匹配频率容差，默认 3.0 Hz</span>
+                </div>
+                <div class="field">
+                    <label>峰值显著性 (×均值)</label>
+                    <input type="number" id="diagPpro" placeholder="4.0" min="1.0" max="20.0" step="0.1" value="${(d.peak_prominence_min/10).toFixed(1)}">
+                    <span class="hint">1X峰必须>频谱均值×N，默认 4.0</span>
+                </div>
+
+                <div class="section-label">━ 高级参数 ━</div>
+                <div class="field">
+                    <label>2X搜索半宽 (Hz)</label>
+                    <input type="number" id="diagHhalf" placeholder="20.0" min="2.0" max="60.0" step="0.1" value="${(d.harmonic_search_half_width_hz/10).toFixed(1)}">
+                    <span class="hint">2X谐波搜索窗口半宽，默认 20.0 Hz</span>
+                </div>
+                <div class="field">
+                    <label>2X搜索下限 (Hz)</label>
+                    <input type="number" id="diagHmin" placeholder="40.0" min="5.0" max="200.0" step="0.1" value="${(d.harmonic_search_min_hz/10).toFixed(1)}">
+                    <span class="hint">2X搜索频率下限保护，默认 40.0 Hz</span>
+                </div>
+            `;
+            submitBtn.style.display = 'block';
+            submitBtn.textContent = '应用全部配置';
+            submitBtn.onclick = submitFFTConfig;
+            cancelBtn.textContent = '返回';
+            cancelBtn.onclick = openSettingsMenu;
+        }
+
+        function openWiFiSheet() {
+            const title = document.getElementById('sheetTitle');
+            const hint = document.getElementById('sheetHint');
+            const fields = document.getElementById('sheetFields');
+            const submitBtn = document.getElementById('sheetSubmitBtn');
+            const cancelBtn = document.getElementById('sheetCancelBtn');
+            const statusEl = document.getElementById('sheetStatus');
+
+            title.innerHTML = '<i class="fas fa-wifi"></i> WiFi 设置';
+            hint.textContent = '修改后ESP32将尝试连接新网络，约需15秒';
+            statusEl.textContent = '';
+            currentSheet = 'wifi';
+            /* 重置结果状态：刚打开面板时清除上次结果，防止误显示旧结果 */
+            lastWifiResult = 0;
+            lastWifiResultTime = 0;
+
+            fields.innerHTML = `
+                <div class="field">
+                    <label>WiFi 名称 (SSID)</label>
+                    <input type="text" id="wifiSSID" placeholder="请输入WiFi名称" maxlength="32">
+                </div>
+                <div class="field">
+                    <label>WiFi 密码</label>
+                    <input type="password" id="wifiPass" placeholder="请输入WiFi密码" maxlength="32">
+                </div>
+            `;
+            submitBtn.style.display = 'block';
+            submitBtn.textContent = '应用WiFi配置';
+            submitBtn.onclick = submitWiFi;
+            cancelBtn.textContent = '返回';
+            cancelBtn.onclick = openSettingsMenu;
+        }
+
+        function submitThreshold() {
+            const statusEl = document.getElementById('sheetStatus');
+            if (!mqttClient || !mqttClient.connected) {
+                statusEl.textContent = '❌ MQTT未连接';
+                statusEl.style.color = '#ef4444'; return;
+            }
+            const vibVal = parseInt(document.getElementById('thrVib').value);
+            const curVal = parseFloat(document.getElementById('thrCur').value);
+            const tmpVal = parseFloat(document.getElementById('thrTemp').value);
+
+            if (isNaN(vibVal) || vibVal < 100000 || vibVal > 100000000) {
+                statusEl.textContent = '⚠️ 振动阈值范围: 100000 ~ 100000000';
+                statusEl.style.color = '#f59e0b'; return;
+            }
+            if (isNaN(curVal) || curVal < 0.001 || curVal > 10.0) {
+                statusEl.textContent = '⚠️ 电流阈值范围: 0.001 ~ 10.000 A';
+                statusEl.style.color = '#f59e0b'; return;
+            }
+            if (isNaN(tmpVal) || tmpVal < 0 || tmpVal > 125) {
+                statusEl.textContent = '⚠️ 温度阈值范围: 0 ~ 125 °C';
+                statusEl.style.color = '#f59e0b'; return;
+            }
+
+            const cur_ma = Math.round(curVal * 1000);
+            const tmp_dc = Math.round(tmpVal * 10);
+            const payload = JSON.stringify({ vib_threshold: vibVal, cur_threshold: cur_ma, temp_threshold: tmp_dc });
+
+            mqttClient.publish(THRESHOLD_TOPIC, payload, { qos: 1 }, (err) => {
+                if (err) { statusEl.textContent = '❌ 发送失败: ' + err.message; statusEl.style.color = '#ef4444'; }
+                else { statusEl.textContent = '✅ 阈值已发送'; statusEl.style.color = '#10b981'; }
+            });
+        }
+
+        function submitFFTConfig() {
+            const statusEl = document.getElementById('sheetStatus');
+            if (!mqttClient || !mqttClient.connected) {
+                statusEl.textContent = '❌ MQTT未连接';
+                statusEl.style.color = '#ef4444'; return;
+            }
+
+            /* ── 页1: 基频范围 ── */
+            const rpmMinHz = parseFloat(document.getElementById('fftRpmMin').value);
+            const rpmMaxHz = parseFloat(document.getElementById('fftRpmMax').value);
+            if (isNaN(rpmMinHz) || rpmMinHz < 0.1 || rpmMinHz > 200) {
+                statusEl.textContent = '⚠️ 基频下限范围: 0.1 ~ 200 Hz'; statusEl.style.color = '#f59e0b'; return;
+            }
+            if (isNaN(rpmMaxHz) || rpmMaxHz < 0.1 || rpmMaxHz > 200) {
+                statusEl.textContent = '⚠️ 基频上限范围: 0.1 ~ 200 Hz'; statusEl.style.color = '#f59e0b'; return;
+            }
+            if (rpmMinHz >= rpmMaxHz) {
+                statusEl.textContent = '⚠️ 下限必须小于上限'; statusEl.style.color = '#f59e0b'; return;
+            }
+
+            /* ── 页2: 故障判断阈值 ── */
+            const cavRaw = parseFloat(document.getElementById('diagCav').value);
+            const misRaw = parseFloat(document.getElementById('diagMis').value);
+            const imbRaw = parseFloat(document.getElementById('diagImb').value);
+            const teRaw  = parseFloat(document.getElementById('diagTE').value);
+
+            /* ── 页3: 轴承检测 ── */
+            const bmulRaw = parseFloat(document.getElementById('diagBmul').value);
+            const bampRaw = parseFloat(document.getElementById('diagBamp').value);
+            const htolRaw = parseFloat(document.getElementById('diagHtol').value);
+            const pproRaw = parseFloat(document.getElementById('diagPpro').value);
+
+            /* ── 页4: 高级参数 ── */
+            const hhalfRaw = parseFloat(document.getElementById('diagHhalf').value);
+            const hminRaw  = parseFloat(document.getElementById('diagHmin').value);
+
+            /* 范围校验 */
+            if (isNaN(cavRaw) || cavRaw < 0.05 || cavRaw > 0.95) {
+                statusEl.textContent = '⚠️ 汽蚀比值范围: 0.050 ~ 0.950'; statusEl.style.color = '#f59e0b'; return; }
+            if (isNaN(misRaw) || misRaw < 0.10 || misRaw > 5.00) {
+                statusEl.textContent = '⚠️ 不对中比范围: 0.10 ~ 5.00'; statusEl.style.color = '#f59e0b'; return; }
+            if (isNaN(imbRaw) || imbRaw < 0.05 || imbRaw > 2.00) {
+                statusEl.textContent = '⚠️ 不平衡比范围: 0.05 ~ 2.00'; statusEl.style.color = '#f59e0b'; return; }
+            if (isNaN(teRaw) || teRaw < 1000000 || teRaw > 500000000) {
+                statusEl.textContent = '⚠️ 底噪阈值范围: 1,000,000 ~ 500,000,000'; statusEl.style.color = '#f59e0b'; return; }
+            if (isNaN(bmulRaw) || bmulRaw < 1.0 || bmulRaw > 20.0) {
+                statusEl.textContent = '⚠️ 轴承倍数范围: 1.0 ~ 20.0'; statusEl.style.color = '#f59e0b'; return; }
+            if (isNaN(bampRaw) || bampRaw < 0.05 || bampRaw > 1.00) {
+                statusEl.textContent = '⚠️ 轴承幅比范围: 0.050 ~ 1.000'; statusEl.style.color = '#f59e0b'; return; }
+            if (isNaN(htolRaw) || htolRaw < 0.5 || htolRaw > 20.0) {
+                statusEl.textContent = '⚠️ 谐波容差范围: 0.5 ~ 20.0 Hz'; statusEl.style.color = '#f59e0b'; return; }
+            if (isNaN(pproRaw) || pproRaw < 1.0 || pproRaw > 20.0) {
+                statusEl.textContent = '⚠️ 峰值显著性范围: 1.0 ~ 20.0'; statusEl.style.color = '#f59e0b'; return; }
+            if (isNaN(hhalfRaw) || hhalfRaw < 2.0 || hhalfRaw > 60.0) {
+                statusEl.textContent = '⚠️ 2X搜索半宽范围: 2.0 ~ 60.0 Hz'; statusEl.style.color = '#f59e0b'; return; }
+            if (isNaN(hminRaw) || hminRaw < 5.0 || hminRaw > 200.0) {
+                statusEl.textContent = '⚠️ 2X搜索下限范围: 5.0 ~ 200.0 Hz'; statusEl.style.color = '#f59e0b'; return; }
+
+            /* 编码为 uint16_t 格式 (×10/×100/×1000) */
+            const payload = JSON.stringify({
+                rpm_1x_min_hz: Math.round(rpmMinHz * 10),
+                rpm_1x_max_hz: Math.round(rpmMaxHz * 10),
+                cavitation_hf_ratio: Math.round(cavRaw * 1000),
+                misalignment_2x1x_ratio: Math.round(misRaw * 100),
+                imbalance_2x1x_max: Math.round(imbRaw * 100),
+                bearing_freq_multiplier: Math.round(bmulRaw * 10),
+                bearing_amp_ratio: Math.round(bampRaw * 1000),
+                harmonic_tolerance_hz: Math.round(htolRaw * 10),
+                peak_prominence_min: Math.round(pproRaw * 10),
+                total_energy_threshold: Math.round(teRaw),
+                harmonic_search_half_width_hz: Math.round(hhalfRaw * 10),
+                harmonic_search_min_hz: Math.round(hminRaw * 10)
+            });
+
+            mqttClient.publish(THRESHOLD_TOPIC, payload, { qos: 1 }, (err) => {
+                if (err) { statusEl.textContent = '❌ 发送失败: ' + err.message; statusEl.style.color = '#ef4444'; }
+                else { statusEl.textContent = '✅ 全部诊断配置已发送'; statusEl.style.color = '#10b981'; }
+            });
+        }
+
+        function submitWiFi() {
+            const statusEl = document.getElementById('sheetStatus');
+            if (!mqttClient || !mqttClient.connected) {
+                statusEl.textContent = '❌ MQTT未连接';
+                statusEl.style.color = '#ef4444'; return;
+            }
+            const ssid = document.getElementById('wifiSSID').value.trim();
+            const pass = document.getElementById('wifiPass').value;
+
+            if (!ssid || ssid.length < 1 || ssid.length > 32) {
+                statusEl.textContent = '⚠️ WiFi名称长度: 1~32字符';
+                statusEl.style.color = '#f59e0b'; return;
+            }
+            if (pass.length > 32) {
+                statusEl.textContent = '⚠️ WiFi密码最长32字符';
+                statusEl.style.color = '#f59e0b'; return;
+            }
+
+            /* 记录发送时间，用于超时检测 */
+            wifiSendTime = Date.now();
+            lastWifiResult = 0;
+            lastWifiResultTime = 0;
+
+            const payload = JSON.stringify({ ssid: ssid, password: pass });
+            mqttClient.publish(WIFICFG_TOPIC, payload, { qos: 1 }, (err) => {
+                if (err) {
+                    statusEl.textContent = '❌ 发送失败: ' + err.message;
+                    statusEl.style.color = '#ef4444';
+                } else {
+                    statusEl.textContent = '⏳ 正在配置WiFi，请等待...';
+                    statusEl.style.color = '#06b6d4';
+                    /* 启动超时轮询：每 2 秒检查一次结果，最长等 36 秒 */
+                    checkWiFiResult(0);
+                }
+            });
+        }
+
+        /* 轮询 WiFi 配置结果（最多 18 次 × 2s = 36s 超时） */
+        function checkWiFiResult(attempt) {
+            if (currentSheet !== 'wifi') return;  /* 用户已离开面板 */
+            if (lastWifiResult !== 0) {
+                updateWiFiResultUI();
+                return;  /* 结果已到达 */
+            }
+            if (attempt >= 18) {
+                /* 超时 */
+                const statusEl = document.getElementById('sheetStatus');
+                if (statusEl) {
+                    statusEl.textContent = '⏰ 配置超时，请检查联网端是否在线';
+                    statusEl.style.color = '#f59e0b';
+                }
+                return;
+            }
+            setTimeout(function() { checkWiFiResult(attempt + 1); }, 2000);
+        }
+
+        /* 根据 lastWifiResult 更新面板状态文字 */
+        function updateWiFiResultUI() {
+            const statusEl = document.getElementById('sheetStatus');
+            if (!statusEl) return;
+            switch (lastWifiResult) {
+                case 0x10:  /* WIFI_RESULT_OK */
+                    statusEl.textContent = '✅ WiFi配置成功！ESP32已连接新网络';
+                    statusEl.style.color = '#10b981';
+                    break;
+                case 0x11:  /* WIFI_RESULT_AUTH_FAIL */
+                    statusEl.textContent = '❌ WiFi连接失败：名称或密码错误';
+                    statusEl.style.color = '#ef4444';
+                    break;
+                case 0x12:  /* WIFI_RESULT_BAD_FORMAT */
+                    statusEl.textContent = '⚠️ 输入格式错误，仅支持英文数字及符号';
+                    statusEl.style.color = '#f59e0b';
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        /* ── 修改登录密码 ── */
+        function openPasswordSheet() {
+            const title = document.getElementById('sheetTitle');
+            const hint = document.getElementById('sheetHint');
+            const fields = document.getElementById('sheetFields');
+            const submitBtn = document.getElementById('sheetSubmitBtn');
+            const cancelBtn = document.getElementById('sheetCancelBtn');
+            const statusEl = document.getElementById('sheetStatus');
+
+            title.innerHTML = '<i class="fas fa-lock"></i> 修改登录密码';
+            hint.textContent = '输入当前密码验证身份，然后设置新密码';
+            statusEl.textContent = '';
+            currentSheet = 'password';
+
+            fields.innerHTML = `
+                <div class="field">
+                    <label>当前密码</label>
+                    <input type="password" id="pwdCurrent" placeholder="请输入当前密码" maxlength="32">
+                </div>
+                <div class="field">
+                    <label>新密码</label>
+                    <input type="password" id="pwdNew" placeholder="4-32 字符" maxlength="32">
+                </div>
+                <div class="field">
+                    <label>确认新密码</label>
+                    <input type="password" id="pwdConfirm" placeholder="再次输入新密码" maxlength="32">
+                </div>
+            `;
+            submitBtn.style.display = 'block';
+            submitBtn.textContent = '确认修改';
+            submitBtn.onclick = submitPassword;
+            cancelBtn.textContent = '返回';
+            cancelBtn.onclick = openSettingsMenu;
+        }
+
+        function submitPassword() {
+            const statusEl = document.getElementById('sheetStatus');
+            const curVal = document.getElementById('pwdCurrent').value;
+            const newVal = document.getElementById('pwdNew').value;
+            const cnfVal = document.getElementById('pwdConfirm').value;
+
+            if (!curVal)  { statusEl.textContent = '⚠️ 请输入当前密码'; statusEl.style.color = '#f59e0b'; return; }
+            if (!newVal)  { statusEl.textContent = '⚠️ 请输入新密码'; statusEl.style.color = '#f59e0b'; return; }
+            if (!cnfVal)  { statusEl.textContent = '⚠️ 请确认新密码'; statusEl.style.color = '#f59e0b'; return; }
+
+            if (sha256(curVal) !== storedHash) {
+                statusEl.textContent = '❌ 当前密码错误';
+                statusEl.style.color = '#ef4444'; return;
+            }
+            if (newVal.length < 4) {
+                statusEl.textContent = '⚠️ 新密码长度 4-32 字符';
+                statusEl.style.color = '#f59e0b'; return;
+            }
+            if (newVal !== cnfVal) {
+                statusEl.textContent = '⚠️ 两次输入不一致';
+                statusEl.style.color = '#f59e0b'; return;
+            }
+            if (newVal === curVal) {
+                statusEl.textContent = '⚠️ 新密码不能与当前密码相同';
+                statusEl.style.color = '#f59e0b'; return;
+            }
+
+            var newHash = sha256(newVal);
+            try {
+                localStorage.setItem('pump_password_hash', newHash);
+                storedHash = newHash;
+                statusEl.textContent = '✅ 密码修改成功';
+                statusEl.style.color = '#10b981';
+                document.getElementById('pwdCurrent').value = '';
+                document.getElementById('pwdNew').value = '';
+                document.getElementById('pwdConfirm').value = '';
+            } catch(e) {
+                statusEl.textContent = '❌ 浏览器不支持本地存储，无法保存密码';
+                statusEl.style.color = '#ef4444';
+            }
+        }
+
+        // ==========================================
+        //  MQTT 连接
+        // ==========================================
+        let mqttClient = null;
+        let mqttConnectTimeout = null;
+
+        function connectMQTT() {
+            if (typeof mqtt === 'undefined') {
+                document.getElementById('mqttStatusText').textContent = 'MQTT加载失败';
+                document.getElementById('mqttStatusDot').style.background = '#ef4444';
+                return;
+            }
+            console.log('[MQTT] 正在连接 broker:', MQTT_BROKER);
+
+            try {
+                mqttClient = mqtt.connect(MQTT_BROKER, {
+                    connectTimeout: 10000,
+                    reconnectPeriod: 5000,
+                    clean: true
+                });
+            } catch (e) {
+                document.getElementById('mqttStatusText').textContent = 'MQTT异常';
+                return;
+            }
+
+            mqttConnectTimeout = setTimeout(() => {
+                if (!mqttClient || !mqttClient.connected) {
+                    document.getElementById('mqttStatusDot').style.background = '#f59e0b';
+                }
+            }, 10000);
+
+            mqttClient.on('connect', () => {
+                console.log('[MQTT] ✅ 已连接');
+                if (mqttConnectTimeout) { clearTimeout(mqttConnectTimeout); mqttConnectTimeout = null; }
+                document.getElementById('mqttStatusDot').classList.add('on');
+                document.getElementById('mqttStatusText').textContent = 'MQTT';
+                mqttClient.subscribe(MQTT_TOPIC, (err) => {
+                    if (err) { console.error('[MQTT] 订阅失败:', err); }
+                });
+                if (!offlineCheckTimer) { offlineCheckTimer = setInterval(checkOffline, 2000); }
+                document.getElementById('btnStart').addEventListener('click', () => { mqttClient.publish(CTRL_TOPIC, '{"cmd":"start"}'); });
+                document.getElementById('btnStop').addEventListener('click', () => { mqttClient.publish(CTRL_TOPIC, '{"cmd":"stop"}'); });
+            });
+
+            mqttClient.on('reconnect', () => {
+                document.getElementById('mqttStatusDot').classList.remove('on');
+                document.getElementById('mqttStatusText').textContent = '重连';
+            });
+
+            mqttClient.on('message', (topic, message) => {
+                try {
+                    const data = JSON.parse(message.toString());
+                    onEspMessage();
+                    if (data.device && data.status === 'online') return;
+                    if (data.status === 'main_ctrl_offline') { setMainOnline(false); return; }
+                    if (data.acc_x !== undefined || data.acc_y !== undefined || data.acc_z !== undefined) {
+                        onMainData(); updateCharts(data);
+                        const sensorText = document.getElementById('sensorStatusText');
+                        const sensorDot = document.getElementById('sensorStatusDot');
+                        let sf = data.sensor_fault ?? 0;
+                        let sensorStr = data.sensor_status || '';
+                        if (sf !== 0) {
+                            let faults = [];
+                            if (sf & SENSOR_FAULT_MPU6050) faults.push('MPU6050故障');
+                            if (sf & SENSOR_FAULT_DS18B20) faults.push('DS18B20故障');
+                            if (sf & SENSOR_FAULT_INA219)  faults.push('INA219故障');
+                            sensorText.textContent = '传感器：' + faults.join(' / ');
+                            sensorDot.style.background = '#ef4444';
+                            sensorText.style.color = '#ef4444';
+                        } else if (sensorStr.includes('失败') || sensorStr.includes('故障')) {
+                            sensorText.textContent = '传感器：' + sensorStr;
+                            sensorDot.style.background = '#ef4444';
+                            sensorText.style.color = '#ef4444';
+                        } else {
+                            sensorText.textContent = '传感器：正常';
+                            sensorDot.style.background = '#10b981';
+                            sensorText.style.color = '#10b981';
+                        }
+                    }
+                } catch (e) { console.error('[MQTT] JSON 解析失败:', e); }
+            });
+
+            mqttClient.on('error', (err) => {
+                console.error('[MQTT] 错误:', err);
+                document.getElementById('mqttStatusDot').classList.remove('on');
+                document.getElementById('mqttStatusDot').style.background = '#ef4444';
+                document.getElementById('mqttStatusText').textContent = '错误';
+                setEspOnline(false);
+            });
+
+            mqttClient.on('close', () => {
+                document.getElementById('mqttStatusDot').classList.remove('on');
+                document.getElementById('mqttStatusText').textContent = '断开';
+                setEspOnline(false);
+            });
+
+            mqttClient.on('offline', () => {
+                document.getElementById('mqttStatusText').textContent = '离线';
+            });
+        }
+
+        // 回车登录
+        window.onload = () => {
+            document.getElementById('passwordInput').addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') verifyPassword();
+            });
+        };
+
+        /* 点击遮罩关闭面板 */
+        document.getElementById('settingsSheet').addEventListener('click', function(e) {
+            if (e.target === this) { closeAllSheets(); document.querySelector('#bottomNav [data-tab="monitor"]').click(); }
+        });
+        document.getElementById('aboutSheet').addEventListener('click', function(e) {
+            if (e.target === this) { closeAbout(); }
+        });
+    </script>
+</body>
+</html>
