@@ -1,0 +1,48 @@
+# === Node.js ===
+node_modules/
+
+# === Python artifacts ===
+__pycache__/
+*.pyc
+*.pyo
+
+# === STM32 / RT-Thread 构建产物 ===
+build/
+Debug/
+*.o
+*.d
+*.elf
+*.bin
+*.hex
+*.map
+*.list
+
+# === PlatformIO / ESP32 ===
+.pio/
+.pioenvs/
+.piolibdeps/
+sdkconfig.*.old
+
+# === 冗余压缩包 ===
+code.rar
+code.zip
+*.rar
+
+# === IDE / 编辑器 ===
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# === OS ===
+Thumbs.db
+.DS_Store
+Desktop.ini
+
+# === 作品报告（不上传） ===
+作品报告.pdf
+PUMP-1_作品报告.docx
+*.docx
+generate_report.js
+diagrams/
