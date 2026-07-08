@@ -1,0 +1,7 @@
+[submodule "PUMP-1/packages/mpu6xxx-latest"]
+	path = PUMP-1/packages/mpu6xxx-latest
+	url = https://github.com/RT-Thread-packages/mpu-6xxx.git
+
+[submodule "PUMP-1/packages/ds18b20-latest"]
+	path = PUMP-1/packages/ds18b20-latest
+	url = https://github.com/RT-Thread-packages/ds18b20.git
