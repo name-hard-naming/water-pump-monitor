@@ -22,6 +22,7 @@ water-pump-monitor/
 ├── README.md
 ├── PUMP-1/                  # 主控端 — STM32F407ZG + RT-Thread
 │   ├── applications/        #   主程序、FFT 诊断、SPI 协议、LCD UI
+│   ├── cubemx/              #   STM32CubeMX 工程文件 (.ioc + HAL 驱动)
 │   ├── drivers/             #   传感器驱动 (MPU6050/DS18B20/INA219)
 │   ├── libraries/           #   HAL 库、CMSIS-DSP
 │   ├── rt-thread/           #   RT-Thread v5.2.1 RTOS
