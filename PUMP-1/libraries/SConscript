@@ -1,0 +1,33 @@
+# for module compiling
+import os
+from building import *
+
+cwd = GetCurrentDir()
+objs = []
+
+# CMSIS include paths
+cmsis_include = cwd + '/CMSIS/Include'
+cmsis_device_include = cwd + '/CMSIS/Device/ST/STM32F4xx/Include'
+
+# STM32F4xx HAL include paths
+hal_include = cwd + '/STM32F4xx_HAL_Driver/Inc'
+hal_legacy_include = cwd + '/STM32F4xx_HAL_Driver/Inc/Legacy'
+
+# CMSIS-DSP library
+cmsis_dsp_lib = cwd + '/CMSIS/Lib/GCC'
+
+# Drivers include path (for board.h)
+drivers_include = Dir('#').abspath + '/drivers'
+drivers_include_config = drivers_include + '/include'
+drivers_include_config_dir = drivers_include + '/include/config'
+
+path = [cmsis_include, cmsis_device_include, hal_include, hal_legacy_include,
+        drivers_include, drivers_include_config, drivers_include_config_dir]
+
+# Define a group with include paths and CMSIS-DSP library
+group = DefineGroup('Libraries', [], depend = [''], CPPPATH = path,
+                    LIBPATH = [cmsis_dsp_lib], LIBS = ['arm_cortexM4lf_math'])
+
+objs = objs + group
+
+Return('objs')

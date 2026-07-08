@@ -1,0 +1,44 @@
+# 忽略所有
+/*
+/.*
+# 保留 .gitignore
+!.gitignore
+# Eclipse / RT-Thread Studio IDE 项目文件
+!.project
+!.cproject
+# RT-Thread Kconfig 配置
+!.config
+# 保留 CLAUDE.md 和项目记忆
+!CLAUDE.md
+!.claude/
+
+# 白名单
+!/applications/
+!/cubemx/
+!/packages/
+!/drivers/
+!/libraries/
+!/linkscripts/
+!/rt-thread/
+!/rtconfig.h
+!/Kconfig
+!/SConscript
+!/SConstruct
+!/rtconfig.py
+!/rtconfig_preinc.h
+
+# 编译产物
+*.o
+*.d
+*.elf
+*.bin
+*.hex
+*.map
+Debug/
+build/
+dist/
+.sconsign.dblite
+rt-thread.elf
+rt-thread.bin
+rt-thread.map
+.config.old

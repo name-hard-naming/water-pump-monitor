@@ -1,0 +1,13 @@
+# for application compiling
+import os
+from building import *
+
+cwd = GetCurrentDir()
+src = Glob('*.c')
+
+# Include paths
+path = [cwd, cwd + '/inc']
+
+group = DefineGroup('Applications', src, depend = [''], CPPPATH = path)
+
+Return('group')
