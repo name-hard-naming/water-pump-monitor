@@ -306,7 +306,9 @@ void lcd_request_stop(void)
     g_sensor.alarm_reason |= ALARM_REASON_LOCAL;
     rt_mutex_release(&g_sensor_mutex);
     if (should_start) {
-        alarm_start();  /* 统一通过 alarm_start() 操作继电器+LED，保持消抖状态一致 */
+        /* 用户主动停止：只开灯+断继电器，不响蜂鸣器 */
+        rt_pin_write(ALARM_LED_PIN, PIN_LOW);    /* 低电平点亮 */
+        rt_pin_write(ALARM_RELAY_PIN, PIN_HIGH); /* 高电平断开 */
     }
     rt_kprintf("[ALARM] LCD button: STOP pump (local)\n");
 }
@@ -678,7 +680,9 @@ static void spi_communicate(void)
                         g_sensor.alarm_trigger_tick = rt_tick_get();
                         rt_mutex_release(&g_sensor_mutex);
                         rt_kprintf("[ALARM] >>> remote stop <<<\n");
-                        alarm_start();  /* 统一入口，保持消抖状态一致 */
+                        /* 用户远程停止：只开灯+断继电器，不响蜂鸣器 */
+                        rt_pin_write(ALARM_LED_PIN, PIN_LOW);    /* 低电平点亮 */
+                        rt_pin_write(ALARM_RELAY_PIN, PIN_HIGH); /* 高电平断开 */
 
                     } else if (g_sensor.vib_alarm || g_sensor.temp_alarm || g_sensor.cur_alarm) {
                         /* 传感器报警已激活 → 此 cmd=0x00 是 ESP32 对 pump_state=0
@@ -695,17 +699,40 @@ static void spi_communicate(void)
                               g_sensor.cur_alarm);
 
                     } else {
-                        /* 已在报警中，非传感器原因（本地按钮或之前的远程停止）。
-                         * 若报警由 LCD 本地按钮触发，不追加 REMOTE 位。 */
-                        g_sensor.user_stop_request = 1;
-                        g_sensor.restart_delay     = 0;
-                        g_sensor.grace             = 0;
-                        if (!(g_sensor.alarm_reason & ALARM_REASON_LOCAL)) {
-                            g_sensor.alarm_reason |= ALARM_REASON_REMOTE;
+                        /* 已在报警中，传感器标志全为 0。
+                         * 关键：区分"传感器报警恢复但 alarm_active 暂未清除"与
+                         * "用户手动停止后的反馈回显"两个完全不同的场景。
+                         *
+                         * 若 alarm_reason 中只有传感器原因位(VIB/TEMP/CUR)且无
+                         * 用户主动停止位(LOCAL/REMOTE)，说明报警原本是传感器触发，
+                         * 传感器刚恢复但 alarm_active 仍在 ALARM_MIN_HOLD_TICKS
+                         * 强制保持期内。此时 ESP32 的 cmd=0x00 是 pump_state=0
+                         * 的反馈回显，必须忽略——否则会设置 user_stop_request=1
+                         * 导致 try_clear_alarm 永远无法自动解警。 */
+                        uint8_t sensor_bits = g_sensor.alarm_reason &
+                            (ALARM_REASON_VIB | ALARM_REASON_TEMP | ALARM_REASON_CUR);
+                        uint8_t user_bits = g_sensor.alarm_reason &
+                            (ALARM_REASON_LOCAL | ALARM_REASON_REMOTE);
+                        if (sensor_bits && !user_bits) {
+                            /* 传感器报警窗口：忽略 ESP32 反馈回显 */
+                            rt_mutex_release(&g_sensor_mutex);
+                            LOG_D("Remote STOP ignored: sensor reason window"
+                                  " (reason=0x%02X vib=%d temp=%d cur=%d)",
+                                  g_sensor.alarm_reason,
+                                  g_sensor.vib_alarm, g_sensor.temp_alarm,
+                                  g_sensor.cur_alarm);
+                        } else {
+                            /* 真正用户手动停止的报警 → 正常处理 */
+                            g_sensor.user_stop_request = 1;
+                            g_sensor.restart_delay     = 0;
+                            g_sensor.grace             = 0;
+                            if (!(g_sensor.alarm_reason & ALARM_REASON_LOCAL)) {
+                                g_sensor.alarm_reason |= ALARM_REASON_REMOTE;
+                            }
+                            rt_mutex_release(&g_sensor_mutex);
+                            rt_kprintf("[ALARM] >>> remote stop (during alarm, reason=0x%02X) <<<\n",
+                                       g_sensor.alarm_reason);
                         }
-                        rt_mutex_release(&g_sensor_mutex);
-                        rt_kprintf("[ALARM] >>> remote stop (during alarm, reason=0x%02X) <<<\n",
-                                   g_sensor.alarm_reason);
                     }
                 }
             }
