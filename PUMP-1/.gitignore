@@ -6,6 +6,10 @@
 # Eclipse / RT-Thread Studio IDE 项目文件
 !.project
 !.cproject
+!.settings/
+!.settings/**
+!.gitattributes
+!makefile.targets
 # RT-Thread Kconfig 配置
 !.config
 # 保留 CLAUDE.md 和项目记忆
