@@ -56,9 +56,8 @@ cd ESP32S3 && pio device monitor   # 串口监控 (115200)
 
 ## Git 远程仓库
 
-- **GitHub**: https://github.com/chen-zhi-liang-4/water-pump-monitor
-- **SSH 远程**: `git@github.com:chen-zhi-liang-4/water-pump-monitor.git`
-- **SSH 密钥**: `~/.ssh/id_ed25519` (已配置 GitHub)
-- **推送命令**: `git push`（SSH 免密，不受 HTTPS 阻断影响）
+- **GitHub**: https://github.com/name-hard-naming/water-pump-monitor
+- **HTTPS 远程**: `https://github.com/name-hard-naming/water-pump-monitor.git`
+- **推送命令**: `git push`（HTTPS，需 GitHub 凭据）
 
 详细架构参见 `memory/` 目录下的三份记忆文档。
