@@ -47,6 +47,10 @@ PUMP-1_作品报告.docx
 generate_report.js
 diagrams/
 
+# === 文档工具（npm） ===
+package.json
+package-lock.json
+
 # === 本地工具目录 ===
 .codegraph/
 .claude/
