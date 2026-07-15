@@ -722,6 +722,14 @@ static void spi_communicate(void)
                                   g_sensor.alarm_reason,
                                   g_sensor.vib_alarm, g_sensor.temp_alarm,
                                   g_sensor.cur_alarm);
+                        } else if (sensor_bits == 0 && user_bits == 0) {
+                            /* ALARM_MIN_HOLD_TICKS 保持窗口：传感器已全部恢复
+                             * 但 alarm_active 仍在 3s 强制保持期内。ESP32 发来的
+                             * STOP(0x00) 是 pump_state=0 的反馈回显，必须忽略，
+                             * 否则误设 user_stop_request=1 将导致永久死锁。 */
+                            rt_mutex_release(&g_sensor_mutex);
+                            LOG_D("Remote STOP ignored: hold window"
+                                  " (reason=0x%02X)", g_sensor.alarm_reason);
                         } else {
                             /* 真正用户手动停止的报警 → 正常处理 */
                             g_sensor.user_stop_request = 1;
@@ -1481,7 +1489,9 @@ static void ina219_monitor_thread_entry(void *parameter)
                 if (!(trusted_ma <= cur_thr)) {
                     rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
                     g_sensor.cur_alarm = 0;
-                    g_sensor.alarm_reason &= ~ALARM_REASON_CUR;
+                    if (!g_sensor.alarm_active
+                        || g_sensor.vib_alarm || g_sensor.temp_alarm)
+                        g_sensor.alarm_reason &= ~ALARM_REASON_CUR;
                     rt_mutex_release(&g_sensor_mutex);
                 }
             }
@@ -1522,7 +1532,9 @@ static void ina219_monitor_thread_entry(void *parameter)
                         g_sensor.alarm_reason |= ALARM_REASON_CUR;
                     } else {
                         g_sensor.cur_alarm = 0;
-                        g_sensor.alarm_reason &= ~ALARM_REASON_CUR;
+                        if (!g_sensor.alarm_active
+                            || g_sensor.vib_alarm || g_sensor.temp_alarm)
+                            g_sensor.alarm_reason &= ~ALARM_REASON_CUR;
                     }
                     rt_mutex_release(&g_sensor_mutex);
 
@@ -1584,7 +1596,9 @@ static void ina219_monitor_thread_entry(void *parameter)
                 if (!(trusted_ma <= cur_thr)) {
                     rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
                     g_sensor.cur_alarm = 0;
-                    g_sensor.alarm_reason &= ~ALARM_REASON_CUR;
+                    if (!g_sensor.alarm_active
+                        || g_sensor.vib_alarm || g_sensor.temp_alarm)
+                        g_sensor.alarm_reason &= ~ALARM_REASON_CUR;
                     rt_mutex_release(&g_sensor_mutex);
                 }
             }
@@ -1739,7 +1753,12 @@ static void temp_monitor_thread_entry(void *parameter)
                     if (temp_ok_count >= 2) {
                         if (g_sensor.temp_alarm) {
                             g_sensor.temp_alarm = 0;
-                            g_sensor.alarm_reason &= ~ALARM_REASON_TEMP;
+                            /* 仅当报警未活跃或仍有其他传感器报警时才清除 TEMP 位，
+                               防止最后一个恢复的传感器清零 alarm_reason 后
+                               ESP32 误同步 pump_cmd=0 造成死锁 */
+                            if (!g_sensor.alarm_active
+                                || g_sensor.vib_alarm || g_sensor.cur_alarm)
+                                g_sensor.alarm_reason &= ~ALARM_REASON_TEMP;
                             temp_recovered = 1;
                             LOG_D("Temp hysteresis: %d consecutive ok samples -> clear", temp_ok_count);
                         }

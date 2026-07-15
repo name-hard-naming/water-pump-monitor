@@ -1011,12 +1011,19 @@ static void spi_slave_task(void *pvParameters)
                                  * 仅当非纯传感器报警时才同步 pump_cmd：
                                  * - 纯传感器报警 (VIB|TEMP|CUR) → 不同步
                                  * - 用户操作 (LOCAL|REMOTE) → 同步
-                                 * - 正常运行变停止 (alarm_reason==0) → 同步 */
+                                 * - alarm_reason==0 且无用户位 → 保持窗口
+                                 *   （传感器刚恢复但主控 ALARM_MIN_HOLD_TICKS
+                                 *    未到期，不同步避免正反馈死锁） */
                                 int is_sensor_only =
                                     (alarm_reason & 0x07) != 0   /* VIB|TEMP|CUR */
                                     && (alarm_reason & 0x18) == 0; /* 无 LOCAL|REMOTE */
                                 if (!is_sensor_only) {
-                                    pump_cmd = 0;
+                                    /* alarm_reason==0：传感器恢复过渡期
+                                     * （主控 ALARM_MIN_HOLD_TICKS 未到期），
+                                     * 保持 pump_cmd 不变，避免反馈死锁 */
+                                    if (alarm_reason != 0) {
+                                        pump_cmd = 0;
+                                    }
                                 }
                             }
                             last_sync_tick = now;
