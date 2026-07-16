@@ -23,14 +23,21 @@ static pump_diag_config_t g_diag_config;
 /* 谐波频带半宽：用于能量计算中界定1X和2X谐波频带范围 */
 #define HARMONIC_BAND_HALF_WIDTH_HZ  35.0f
 
+/* 指数移动平均平滑系数：0=完全不变（冻结），1=不平滑（瞬时响应）
+ * 0.25 意味着新帧贡献 25%，历史 EMA 保留 75%，约 4 帧 (~5s) 达到稳态
+ * ponytail: 若需更快响应可调到 0.4-0.5 */
+#define FFT_EMA_ALPHA  0.25f
+
 /* ==================== 全局 FFT 缓冲区 ==================== */
 static float32_t g_fft_input[FFT_BUF_SIZE];
 static float32_t g_fft_output[FFT_SIZE];
-static float32_t g_magnitude[MAG_BUF_SIZE];
-static float32_t g_hann_window[FFT_SIZE];       /* Hann 窗，抑制频谱泄露 */
+static float32_t g_magnitude[MAG_BUF_SIZE];         /* 当前帧原始幅度谱 */
+static float32_t g_magnitude_ema[MAG_BUF_SIZE];     /* EMA 平滑后的幅度谱（用于显示和分类） */
+static float32_t g_hann_window[FFT_SIZE];           /* Hann 窗，抑制频谱泄露 */
 static arm_rfft_fast_instance_f32 g_fft_instance;
 
 static int g_fft_initialized = 0;
+static int g_ema_initialized = 0;   /* EMA 缓冲区首次初始化标志 */
 
 static float   g_last_rpm   = 0.0f;
 static uint8_t g_last_fault = PUMP_FAULT_NONE;
@@ -328,23 +335,38 @@ pump_fault_type_t fft_analyze(const float32_t *samples_x,
 
     combine_spectra(mag_x, mag_y, mag_z, g_magnitude, FFT_SIZE / 2);
 
+    /* ── EMA 频谱平滑：抑制单帧 FFT 的方差不稳定性 ──
+     * 周期图 (periodogram) 的方差不会随 FFT_SIZE 增加而收敛，
+     * 单帧 bin 幅度天然有 ±30-50% 波动。指数移动平均用极少内存
+     * 换来大幅稳定性提升，且对突发故障的响应仅滞后 ~4 帧 (~5s)。 */
+    if (!g_ema_initialized) {
+        memcpy(g_magnitude_ema, g_magnitude, sizeof(g_magnitude));
+        g_ema_initialized = 1;
+    } else {
+        for (uint32_t i = 0; i < FFT_SIZE / 2; i++) {
+            g_magnitude_ema[i] = FFT_EMA_ALPHA * g_magnitude[i]
+                               + (1.0f - FFT_EMA_ALPHA) * g_magnitude_ema[i];
+        }
+    }
+
+    /* 后续 RPM 估计和故障分类均使用 EMA 平滑后的频谱 */
     if (rpm_estimated) {
         float32_t peak_amp;
-        int peak_bin = find_peak_bin(g_magnitude, FFT_SIZE / 2,
+        int peak_bin = find_peak_bin(g_magnitude_ema, FFT_SIZE / 2,
                                      g_diag_config.rpm_1x_min_hz,
                                      g_diag_config.rpm_1x_max_hz,
                                      &peak_amp);
         *rpm_estimated = (peak_bin > 0) ? (peak_bin * FREQ_RESOLUTION * 60.0f) : 0.0f;
     }
 
-    pump_fault_type_t result = classify_fault(g_magnitude, FFT_SIZE / 2);
+    pump_fault_type_t result = classify_fault(g_magnitude_ema, FFT_SIZE / 2);
     g_last_fault = (uint8_t)result;
     if (rpm_estimated) g_last_rpm = *rpm_estimated;
 
     return result;
 }
 
-const float32_t *fft_get_spectrum(void) { return g_magnitude; }
+const float32_t *fft_get_spectrum(void) { return g_magnitude_ema; }
 float fft_get_last_rpm(void)             { return g_last_rpm; }
 pump_fault_type_t fft_get_last_fault(void) { return (pump_fault_type_t)g_last_fault; }
 uint32_t fft_get_spectrum_bins(void)     { return MAG_BUF_SIZE; }

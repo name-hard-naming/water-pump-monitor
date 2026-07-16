@@ -45,6 +45,17 @@ int mpu6050_init(void)
         LOG_I("MPU6050 accel range set to +/-8g");
     }
 
+    /* 配置 DLPF 低通滤波为 98Hz，防止 FFT 采样（~400Hz）的高频混叠。
+     * Nyquist = 200Hz，DLPF 98Hz 提供充足的抗混叠余量，
+     * 同时保留离心泵 1X (24-48Hz) 和 2X (48-96Hz) 诊断特征。
+     * ponytail: 若需分析轴承高频特征(>100Hz)，改为 DLPF_188HZ */
+    if (mpu6xxx_set_param(mpu_dev, MPU6XXX_DLPF_CONFIG,
+                          MPU6XXX_DLPF_98HZ) != RT_EOK) {
+        LOG_W("MPU6050 set DLPF to 98Hz failed, using default");
+    } else {
+        LOG_I("MPU6050 DLPF set to 98Hz (anti-aliasing for 400Hz FFT sampling)");
+    }
+
     return 0;
 }
 
