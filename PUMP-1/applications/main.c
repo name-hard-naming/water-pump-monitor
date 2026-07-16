@@ -25,6 +25,7 @@
 #include "lvgl_user_port.h"
 #include "watchdog_app.h"
 #include "fft_analysis.h"
+#include "fft_timer.h"
 #include "wifi_config_ui.h"
 #include "threshold_config_ui.h"
 
@@ -868,10 +869,21 @@ static void vib_monitor_thread_entry(void *parameter)
      * 并同步调整 FFT_SIZE/SAMPLE_RATE_HZ 宏后重新编译。 */
     fft_analysis_init(NULL);   /* NULL → 使用 PUMP_DIAG_CONFIG_DEFAULT */
 
+    /* 初始化 400Hz 硬件采样定时器（替代 mdelay 不精确延时） */
+    if (fft_timer_init() != 0) {
+        LOG_E("FFT sample timer init failed — spectrum stability degraded");
+    }
+
     while (1)
     {
         /* ═══ 每次循环开始必喂狗，确保看门狗不超时 ═══ */
         feed_dog();
+
+        /* FFT 采集模式：阻塞等待 400Hz 硬件定时器节拍（精确 2.5ms），
+         * 替代 rt_thread_mdelay(2) 的不精确延时，消除采样时序抖动 */
+        if (fft_collecting) {
+            fft_timer_wait(RT_WAITING_FOREVER);
+        }
 
         if (mpu6050_read_data(&accel) == 0)//读取数据成功
         {
@@ -971,9 +983,10 @@ static void vib_monitor_thread_entry(void *parameter)
                 fft_idx++;
 
                 if (fft_idx >= FFT_SIZE) {
-                    /* 采集完成 → 喂狗后执行 FFT 分析 */
+                    /* 采集完成 → 停止定时器，喂狗后执行 FFT 分析 */
                     fft_collecting = 0;
                     fft_idx = 0;
+                    fft_timer_stop();  /* 暂停定时器，FFT 计算期间不产生多余中断 */
 
                     feed_dog();  /* FFT 计算前喂狗 */
 
@@ -1077,6 +1090,7 @@ static void vib_monitor_thread_entry(void *parameter)
                     /* 立即重启下一轮 FFT 采集（连续模式） */
                     fft_collecting = 1;
                     fft_idx = 0;
+                    fft_timer_start();  /* 重启 400Hz 精确采样节拍 */
                 }
             }
 
@@ -1122,6 +1136,7 @@ static void vib_monitor_thread_entry(void *parameter)
             if (!fft_collecting) {
                 fft_collecting = 1;
                 fft_idx = 0;
+                fft_timer_start();  /* 启动 400Hz 精确采样定时器 */
                 LOG_I("[FFT] Starting %dHz burst collection (%d samples, %.2fs)...",
                       (int)SAMPLE_RATE_HZ, FFT_SIZE, (double)FFT_COLLECT_MS / 1000.0);
             }
@@ -1150,23 +1165,24 @@ static void vib_monitor_thread_entry(void *parameter)
                   /* 传感器故障后尝试解警（若其他传感器正常则清除全局报警） */
                   try_clear_alarm();
 
-            /* 传感器故障时中止 FFT 采集并喂狗 */
+            /* 传感器故障时中止 FFT 采集、停止定时器并喂狗 */
             if (fft_collecting) {
                 fft_collecting = 0;
                 fft_idx = 0;
+                fft_timer_stop();
                 LOG_W("[FFT] Collection aborted due to sensor failure");
                 feed_dog();
             }
         }
 
-        /* ── 延时：FFT 采集时 2ms (~400Hz)，正常模式 20ms (50Hz) ──
-         *      I2C 连续失败时使用更长延时避免死循环 ── */
-        if (fft_collecting) {
-            rt_thread_mdelay(2);
-        } else if (fail_count > 0) {
-            rt_thread_mdelay(1000);  /* 退避：1000ms 间隔，降低 CPU 占用 */
-        } else {
-            rt_thread_mdelay(VIB_SAMPLE_PERIOD_MS);
+        /* ── 延时：FFT 采集时由硬件定时器控制节拍（循环顶部 fft_timer_wait），
+         *      此处仅非采集模式使用 mdelay ── */
+        if (!fft_collecting) {
+            if (fail_count > 0) {
+                rt_thread_mdelay(1000);  /* 退避：1000ms 间隔，降低 CPU 占用 */
+            } else {
+                rt_thread_mdelay(VIB_SAMPLE_PERIOD_MS);
+            }
         }
     }
 }
