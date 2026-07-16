@@ -55,11 +55,11 @@ typedef struct {
 #define PUMP_DIAG_CONFIG_DEFAULT { \
     .fft_size = FFT_SIZE, \
     .sample_rate_hz = SAMPLE_RATE_HZ, \
-    .rpm_1x_min_hz = 20.0f,              /* 离心泵 1450RPM≈24Hz */ \
-    .rpm_1x_max_hz = 55.0f,              /* 离心泵 2900RPM≈48Hz */ \
+    .rpm_1x_min_hz = 20.0f,              /* 离心泵  */ \
+    .rpm_1x_max_hz = 90.0f,              /* 离心泵  */ \
     .cavitation_hf_ratio = 0.30f,         /* 离心泵汽蚀宽频噪声更显著 */ \
-    .misalignment_2x1x_ratio = 0.70f,     /* 离心泵不对中: 2X/1X > 0.7 */ \
-    .imbalance_2x1x_max = 0.25f,          /* 离心泵不平衡: 2X/1X < 0.25 */ \
+    .misalignment_2x1x_ratio = 1.20f,     /* 离心泵不对中: 2X/1X > 0.7 */ \
+    .imbalance_2x1x_max = 0.4f,          /* 离心泵不平衡: 2X/1X < 0.25 */ \
     .bearing_freq_multiplier = 5.0f,      /* 轴承特征频率倍数 */ \
     .bearing_amp_ratio = 0.15f,           /* 轴承峰阈值 */ \
     .harmonic_tolerance_hz = 3.0f,        /* 离心泵谐波更窄 */ \

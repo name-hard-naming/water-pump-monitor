@@ -34,9 +34,9 @@
 #include <rtdbg.h>
 
 /* ==================== 报警阈值宏定义 ==================== */
-#define VIB_ALARM_THRESHOLD     3000000   /* 振动加速度平方和 (x²+y²+z²)，超过触发 */
+#define VIB_ALARM_THRESHOLD     50000000  /* 振动加速度平方和 (x²+y²+z²)，超过触发 */
 #define TEMP_ALARM_THRESHOLD    380        /* 温度 0.1°C (默认 38.0°C)，超过触发 */
-#define CUR_ALARM_THRESHOLD     135       /* 电流 mA (默认 200mA=0.2A)，低于或等于触发 */
+#define CUR_ALARM_THRESHOLD     0.5       /* 电流 mA (默认 200mA=0.2A)，低于或等于触发 */
 
 /* 温度传感器数据过滤（防止 OneWire 时序被抢占导致的毛刺） */
 #define TEMP_MAX_DELTA          100        /* 两次采样间最大允许变化 10.0°C（0.1°C单位） */

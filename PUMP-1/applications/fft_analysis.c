@@ -21,12 +21,12 @@ static pump_diag_config_t g_diag_config;
 #define MAG_BUF_SIZE (FFT_SIZE / 2)
 
 /* 谐波频带半宽：用于能量计算中界定1X和2X谐波频带范围 */
-#define HARMONIC_BAND_HALF_WIDTH_HZ  35.0f
+#define HARMONIC_BAND_HALF_WIDTH_HZ  3.0f
 
 /* 指数移动平均平滑系数：0=完全不变（冻结），1=不平滑（瞬时响应）
  * 0.25 意味着新帧贡献 25%，历史 EMA 保留 75%，约 4 帧 (~5s) 达到稳态
  * ponytail: 若需更快响应可调到 0.4-0.5 */
-#define FFT_EMA_ALPHA  0.25f
+#define FFT_EMA_ALPHA  0.4f
 
 /* ==================== 全局 FFT 缓冲区 ==================== */
 static float32_t g_fft_input[FFT_BUF_SIZE];
@@ -192,6 +192,7 @@ static pump_fault_type_t classify_fault(const float32_t *mag, uint32_t bins)
     int peak2_bin = find_peak_bin(mag, bins,
                                   search_2x_low, search_2x_high,
                                   &peak2_amp);
+    float peak2_freq = peak2_bin * FREQ_RESOLUTION;
 
     /* ── 4. 找 3X 谐波 ── */
     float32_t peak3_amp = 0.0f;
@@ -201,17 +202,24 @@ static pump_fault_type_t classify_fault(const float32_t *mag, uint32_t bins)
                                   target_3x + tol * 1.5f,
                                   &peak3_amp);
 
-    /* ── 5. 谐波频带能量分析 ── */
+    /* ── 5. 谐波频带能量分析（并集，逐 bin 判断，消除重叠重复计数）── */
     float32_t total_energy = band_energy(mag, bins, FREQ_RESOLUTION, nyquist);
 
-    float32_t e_1x_band = band_energy(mag, bins,
-        peak1_freq - HARMONIC_BAND_HALF_WIDTH_HZ,
-        peak1_freq + HARMONIC_BAND_HALF_WIDTH_HZ);
-    float32_t e_2x_band = band_energy(mag, bins,
-        peak1_freq * 2.0f - HARMONIC_BAND_HALF_WIDTH_HZ,
-        peak1_freq * 2.0f + HARMONIC_BAND_HALF_WIDTH_HZ);
-
-    float32_t harmonic_energy = e_1x_band + e_2x_band;
+    float32_t harmonic_energy = 0.0f;
+    {
+        float res = FREQ_RESOLUTION;
+        float band1_low  = peak1_freq - HARMONIC_BAND_HALF_WIDTH_HZ;
+        float band1_high = peak1_freq + HARMONIC_BAND_HALF_WIDTH_HZ;
+        float band2_low  = peak2_freq - HARMONIC_BAND_HALF_WIDTH_HZ;
+        float band2_high = peak2_freq + HARMONIC_BAND_HALF_WIDTH_HZ;
+        for (uint32_t i = 1; i < bins; i++) {
+            float freq = i * res;
+            if ((freq >= band1_low && freq <= band1_high) ||
+                (freq >= band2_low && freq <= band2_high)) {
+                harmonic_energy += mag[i] * mag[i];
+            }
+        }
+    }
     float32_t non_harmonic   = (total_energy > harmonic_energy) ? (total_energy - harmonic_energy) : 0.0f;
     float32_t non_harm_ratio = non_harmonic / (total_energy + 0.001f);
 
