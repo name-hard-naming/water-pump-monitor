@@ -1303,24 +1303,20 @@ static void vib_monitor_thread_entry(void *parameter)
 
 
 
+                  /* 只设故障标志，不清 vib_alarm、不调 try_clear_alarm()：
+                   * 报警活跃期间的偶发读错曾走"清标志→解警→下轮重触发"
+                   * 路径，造成继电器/LED/蜂鸣器同步瞬断（同温度线程故障
+                   * 路径的修复）。故障期间报警保持是安全方向，解警只走
+                   * 振动确认恢复或用户按"开启"。 */
                   rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
                             g_sensor.sensor_fault |= SENSOR_FAULT_MPU6050;
                             g_sensor.accel.x      = 0;
                             g_sensor.accel.y      = 0;
                             g_sensor.accel.z      = 0;
                             g_sensor.vib_sq_sum   = 0;
-                            /* 传感器故障时清除振动报警电平标志，避免报警永久卡死。
-                             * 注意：不清 alarm_reason 的 VIB 位——报警活跃期间
-                             * 原因位是本次报警的记录，清掉会造成 alarm_active=1
-                             * 且 alarm_reason=0 的病态中间态（LCD 曾误显示为
-                             * "远程控制停止"）。统一由 try_clear_alarm 成功时清零。 */
-                            g_sensor.vib_alarm    = 0;
                   rt_mutex_release(&g_sensor_mutex);
 
                   mpu6050_reinit();
-
-                  /* 传感器故障后尝试解警（若其他传感器正常则清除全局报警） */
-                  try_clear_alarm();
 
             /* 传感器故障时中止 FFT 采集、停止定时器并喂狗 */
             if (fft_collecting) {
@@ -1402,16 +1398,12 @@ static void ina219_monitor_thread_entry(void *parameter)
             LOG_E("INA219 I2C failure — reinitializing");
             ina219_init(&g_ina219_dev, INA219_I2C_BUS_NAME, INA219_ADDR);
 
+            /* 只设故障标志，不清 cur_alarm、不调 try_clear_alarm()：
+             * 故障期间报警保持（同温度/振动线程故障路径的修复），
+             * 解警只走电流确认恢复或用户按"开启"。 */
             rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
             g_sensor.sensor_fault |= SENSOR_FAULT_INA219;
-            /* 传感器故障时清除电流报警电平标志，避免报警永久卡死。
-             * 不清 alarm_reason 的 CUR 位（同振动线程故障路径的处理）：
-             * 报警活跃期间保留原因记录，由 try_clear_alarm 成功时统一清零 */
-            g_sensor.cur_alarm     = 0;
             rt_mutex_release(&g_sensor_mutex);
-
-            /* 传感器故障后尝试解警（若其他传感器正常则清除全局报警） */
-            try_clear_alarm();
 
             /* 故障时仍做 SPI+LCD 更新（让网页/LCD 显示 INA219 异常） */
             spi_communicate();
@@ -1533,12 +1525,10 @@ static void ina219_monitor_thread_entry(void *parameter)
 
                 if (voltage < -0.5f || current < -0.5f || power < -0.5f) {
                     LOG_E("INA219 read failed after I2C recovery reinit");
+                    /* 只设故障标志，报警保持（同其他故障路径的修复） */
                     rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
                     g_sensor.sensor_fault |= SENSOR_FAULT_INA219;
-                    /* 只清电平标志，不清 alarm_reason 的 CUR 位（同其他故障路径） */
-                    g_sensor.cur_alarm     = 0;
                     rt_mutex_release(&g_sensor_mutex);
-                    try_clear_alarm();
                     spi_communicate();
                     lcd_display_update();
                     rt_thread_mdelay(INA_SAMPLE_PERIOD_MS);
@@ -1562,12 +1552,10 @@ static void ina219_monitor_thread_entry(void *parameter)
                 }
             } else {
                 LOG_E("INA219 reinit failed after I2C recovery");
+                /* 只设故障标志，报警保持（同其他故障路径的修复） */
                 rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
                 g_sensor.sensor_fault |= SENSOR_FAULT_INA219;
-                /* 只清电平标志，不清 alarm_reason 的 CUR 位（同其他故障路径） */
-                g_sensor.cur_alarm     = 0;
                 rt_mutex_release(&g_sensor_mutex);
-                try_clear_alarm();
                 spi_communicate();
                 lcd_display_update();
                 rt_thread_mdelay(INA_SAMPLE_PERIOD_MS);
