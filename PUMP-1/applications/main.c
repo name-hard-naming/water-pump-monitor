@@ -1826,21 +1826,17 @@ static void temp_monitor_thread_entry(void *parameter)
             /* 每次失败立即重新初始化（OneWire 自带总线复位） */
             ds18b20_reinit();
 
-            /* 设置故障标志，清零温度数据和报警标志，
-               防止故障期间报警永久卡死 */
+            /* 只设故障标志，不清 temp_alarm、不调 try_clear_alarm()：
+             * 温度报警活跃期间的偶发读错（OneWire 被高优先级线程抢占）
+             * 曾走"清标志→解警→下轮重触发"路径，造成继电器/LED/蜂鸣器
+             * 同步瞬断（≤1s 咔哒）。故障期间报警保持是安全方向，
+             * 解警只走温度确认恢复（≥2 次正常）或用户按"开启"。 */
             rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
             g_sensor.sensor_fault |= SENSOR_FAULT_DS18B20;
             g_sensor.temp_raw   = 0;
-            /* 只清报警电平标志，不清 alarm_reason 的 TEMP 位（同振动/电流
-             * 线程故障路径）：报警活跃期间保留原因记录，防止出现
-             * alarm_active=1 且 alarm_reason=0 的中间态被显示层误判 */
-            g_sensor.temp_alarm = 0;
             rt_mutex_release(&g_sensor_mutex);
 
             temp = last_valid_temp;  /* 保持上一次有效值用于后续判断 */
-
-            /* 传感器故障后尝试解警（若其他传感器正常则清除全局报警） */
-            try_clear_alarm();
 // [已废弃] 以下旧逻辑：故障时跳过后续处理直接 continue
 //            当前改为 temp = last_valid_temp 保留上次有效值继续执行
 //            spi_communicate();
