@@ -42,6 +42,15 @@
 #define TEMP_MAX_DELTA          100        /* 两次采样间最大允许变化 10.0°C（0.1°C单位） */
 #define TEMP_SUSPICIOUS_MAX     3          /* 连续N次"可疑"大跳变后接受为真实变化 */
 
+/* ── SPI 阈值帧范围校验（链路无 CRC，坏帧可能携带垃圾阈值） ──
+ * 越界则整帧丢弃：曾出现 temp_threshold 被坏帧写小 → 凭空温度报警 */
+#define THR_VIB_MIN     1000UL             /* 振动平方和下限 */
+#define THR_VIB_MAX     2000000000UL       /* 振动平方和上限 */
+#define THR_CUR_MIN     1                  /* 电流阈值下限 (mA) */
+#define THR_CUR_MAX     10000              /* 电流阈值上限 (mA) */
+#define THR_TEMP_MIN    100                /* 温度阈值下限 10.0°C */
+#define THR_TEMP_MAX    1250               /* 温度阈值上限 125.0°C (DS18B20 量程) */
+
 /* ==================== 线程参数 ==================== */
 #define WDT_THREAD_STACK_SIZE    512
 #define WDT_THREAD_PRIORITY      5        /* 最高优先级 — 独立喂狗，可抢占所有卡死的传感器线程 */
@@ -542,14 +551,23 @@ static void spi_communicate(void)
 
     /* ── 处理从机网页端阈值更新 (sub_cmd=0x20) ── */
     if (recv_sub_cmd == CMD_THRESHOLD_UPDATE) {
-        rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
-        g_sensor.vib_threshold     = recv_vib_thr;
-        g_sensor.cur_threshold     = recv_cur_thr;
-        g_sensor.temp_threshold    = recv_temp_thr;
-        g_sensor.threshold_modified = 1;
-        rt_mutex_release(&g_sensor_mutex);
-        rt_kprintf("[THRESHOLD] Web set: vib=%lu, cur=%d mA, temp=%ld (0.1°C)\n",
-                   (unsigned long)recv_vib_thr, (int)recv_cur_thr, (long)recv_temp_thr);
+        /* 范围校验：SPI 链路无 CRC，坏帧 sub_cmd 恰为 0x20 时会把
+         * 帧内垃圾字节当阈值写入（曾致凭空温度报警）。越界整帧丢弃。 */
+        if (recv_vib_thr  < THR_VIB_MIN  || recv_vib_thr  > THR_VIB_MAX  ||
+            recv_cur_thr  < THR_CUR_MIN  || recv_cur_thr  > THR_CUR_MAX  ||
+            recv_temp_thr < THR_TEMP_MIN || recv_temp_thr > THR_TEMP_MAX) {
+            LOG_W("Threshold update REJECTED (out of range): vib=%lu, cur=%d mA, temp=%ld (0.1degC)",
+                  (unsigned long)recv_vib_thr, (int)recv_cur_thr, (long)recv_temp_thr);
+        } else {
+            rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+            g_sensor.vib_threshold     = recv_vib_thr;
+            g_sensor.cur_threshold     = recv_cur_thr;
+            g_sensor.temp_threshold    = recv_temp_thr;
+            g_sensor.threshold_modified = 1;
+            rt_mutex_release(&g_sensor_mutex);
+            rt_kprintf("[THRESHOLD] Web set: vib=%lu, cur=%d mA, temp=%ld (0.1°C)\n",
+                       (unsigned long)recv_vib_thr, (int)recv_cur_thr, (long)recv_temp_thr);
+        }
     }
 
     /* ── 处理从机网页端 FFT 配置更新 (sub_cmd=0x21) ── */

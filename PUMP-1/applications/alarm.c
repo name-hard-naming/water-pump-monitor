@@ -88,7 +88,14 @@ static struct rt_device_pwm *buzzer_pwm_dev = RT_NULL;
 /* ── 继电器消抖：最小切换间隔 200ms，防止振荡导致 EMI 复位 ──
  * 使用 rt_pin_read 读取实际引脚电平，而非软件跟踪状态。
  * 这样无论谁（alarm_start/alarm_stop/lcd_request_stop/远程控制）
- * 修改了引脚，消抖逻辑都能正确感知当前状态。 */
+ * 修改了引脚，消抖逻辑都能正确感知当前状态。
+ *
+ * 方向性消抖：断泵（PIN_HIGH）是安全方向，永不拒绝。
+ * 旧逻辑对两个方向都消抖，且拒绝后请求被静默丢弃——当
+ * alarm_stop→alarm_start 在 200ms 内先后执行时（解警竞态/毛刺
+ * 重触发），断泵切换被拒绝且无重试，继电器留在吸合态，
+ * 造成"报警指示全开但水泵在转"。合泵（PIN_LOW）仍消抖，
+ * 振荡切换率由合泵侧限制，防 EMI 复位的初衷保留。 */
 #define RELAY_DEBOUNCE_TICKS ((RT_TICK_PER_SECOND * 200) / 1000)
 
 static rt_tick_t g_relay_last_tick = 0;
@@ -99,14 +106,17 @@ static int relay_can_switch(int new_pin_level)
     if (rt_pin_read(ALARM_RELAY_PIN) == new_pin_level)
         return 0;
 
-    rt_tick_t now = rt_tick_get();
-    if (now - g_relay_last_tick < RELAY_DEBOUNCE_TICKS) {
-        LOG_D("Relay debounce: skip switch, %d ticks since last",
-              (int)(now - g_relay_last_tick));
-        return 0;  /* 消抖期内，拒绝切换 */
+    /* 仅合泵方向消抖；断泵直通 */
+    if (new_pin_level == PIN_LOW) {
+        rt_tick_t now = rt_tick_get();
+        if (now - g_relay_last_tick < RELAY_DEBOUNCE_TICKS) {
+            LOG_D("Relay debounce: skip close, %d ticks since last",
+                  (int)(now - g_relay_last_tick));
+            return 0;  /* 消抖期内，拒绝合泵 */
+        }
     }
 
-    g_relay_last_tick = now;
+    g_relay_last_tick = rt_tick_get();
     return 1;
 }
 
