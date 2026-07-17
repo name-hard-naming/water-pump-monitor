@@ -20,6 +20,11 @@
 #define ALARM_REASON_LOCAL  0x08   /* 本地 LCD 按钮停止 */
 #define ALARM_REASON_REMOTE 0x10   /* 远程控制停止 */
 
+/* 从机 cmd 字节的空闲值：联网端无待执行命令时持续发送。
+ * 命令以"脉冲"形式出现（一段 0x00/0x01 后回到 IDLE），
+ * 主控端靠边沿检测执行，命令前后必有 IDLE，边沿由构造保证。 */
+#define REMOTE_CMD_IDLE     0x02
+
 /* ==================== 传感器故障位标志 ==================== */
 #define SENSOR_FAULT_MPU6050  0x01  /* MPU6050 加速度传感器故障 */
 #define SENSOR_FAULT_DS18B20  0x02  /* DS18B20 温度传感器故障 */
@@ -87,7 +92,7 @@ typedef struct __attribute__((packed))
 typedef struct __attribute__((packed))
 {
     uint16_t head;          /* 0x55AA（从机→主控）          — 偏移 0 */
-    uint8_t  cmd;           /* 0x01=启动, 0x00=停止, 0x10-12=WiFi结果 — 偏移 2 */
+    uint8_t  cmd;           /* 0x01=启动, 0x00=停止, 0x02=空闲, 0x10-12=WiFi结果 — 偏移 2 */
     uint8_t  sub_cmd;       /* 0x00=无, 0x20=阈值更新, 0x21=FFT配置更新, 0x22=全部诊断配置更新 — 偏移 3 */
     uint32_t vib_threshold; /* 网页端设定的振动阈值            — 偏移 4 */
     int16_t  cur_threshold; /* 网页端设定的电流阈值 (mA)       — 偏移 8 */

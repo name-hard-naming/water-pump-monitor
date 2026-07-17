@@ -71,7 +71,6 @@
 #define ALARM_MIN_HOLD_TICKS     (RT_TICK_PER_SECOND * 3)       /* 报警强制持续 3s，防停泵后振动未完全衰减就解警 → 重启 → 再报警振荡 */
 #define POST_CLEAR_GRACE_TICKS   (RT_TICK_PER_SECOND * 3)       /* 解警后 3s 内不触发空转，等电流爬升并稳定 */
 #define POST_CLEAR_VIB_GRACE_TICKS (RT_TICK_PER_SECOND * 2)     /* 解警后 2s 内跳过振动检测，防启动浪涌误触发 */
-#define REMOTE_CMD_COOLDOWN_TICKS (RT_TICK_PER_SECOND * 2)   /* 远程命令冷却期 2s，打破 ESP32 pump_state 反馈振荡 */
 
 /* ==================== 统一共享传感器数据（互斥锁保护） ==================== */
 static struct rt_mutex g_sensor_mutex;
@@ -106,8 +105,7 @@ static struct
     int      grace;               /* 重启后冷却计时（单位：INA219 采样周期） */
 
     /* ── 远程命令控制（SPI 通信后更新） ── */
-    uint8_t  last_recv_cmd;       /* 上一次收到的有效命令 */
-    rt_tick_t last_remote_cmd_tick; /* 上次处理远程命令的时刻（冷却期用） */
+    uint8_t  last_recv_cmd;       /* 上一帧 cmd 字节（含 REMOTE_CMD_IDLE，边沿检测基准） */
     int      user_stop_request;   /* 1=用户主动停止（禁止自动重启） */
     /* ── FFT 频谱诊断结果（vib_mon 写入，LCD/SPI 只读） ── */
     uint8_t  fault_type;          /* 故障类型 (pump_fault_type_t) */
@@ -611,7 +609,10 @@ static void spi_communicate(void)
         rt_kprintf("[DIAG-CFG] Web set: all 12 params updated\n");
     }
 
-    /* ── 处理从机远程控制命令（边沿检测：仅在命令变化时响应） ── */
+    /* ── 处理从机远程控制命令（事件式脉冲 + 边沿检测） ──
+     * ESP32 每条网页命令连发一段 0x00/0x01 脉冲，其余时间发 REMOTE_CMD_IDLE。
+     * 命令前后必有 IDLE，边沿由构造保证；同一脉冲内重复帧无边沿，只执行一次。
+     * 命令必来自网页端用户操作（联网端已无 pump_state 反向同步，不存在回显）。 */
     if (recv_cmd != 0xFF) {
         /* 检查是否为 WiFi 配置结果 (0x10/0x11/0x12) */
         uint8_t wifi_result = spi_sender_check_wifi_result(recv_cmd);
@@ -619,35 +620,15 @@ static void spi_communicate(void)
             rt_kprintf("[SPI] WiFi config result received: 0x%02X\n", wifi_result);
             wifi_config_ui_notify_result(wifi_result);
         }
-        /* 仅处理泵控制命令 (0x00/0x01) */
-        else if (recv_cmd == 0x00 || recv_cmd == 0x01) {
+        /* 泵控制命令与空闲值 (0x00/0x01/REMOTE_CMD_IDLE) */
+        else if (recv_cmd == 0x00 || recv_cmd == 0x01 || recv_cmd == REMOTE_CMD_IDLE) {
             uint8_t last;
-            rt_tick_t last_tick;
             rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
             last = g_sensor.last_recv_cmd;
-            last_tick = g_sensor.last_remote_cmd_tick;
+            g_sensor.last_recv_cmd = recv_cmd;  /* IDLE 也记录：脉冲结束后复位边沿基准 */
             rt_mutex_release(&g_sensor_mutex);
 
-            if (recv_cmd != last) {
-                /* 冷却期检查：打断 ESP32 pump_state 反馈振荡。
-                 * ESP32 可能根据 pump_state 交替发送 START/STOP，
-                 * 若不加冷却期会形成：START→清报警→pump_state=1→ESP32发STOP
-                 * →设报警→pump_state=0→ESP32发START→... 的死循环。 */
-                rt_tick_t now = rt_tick_get();
-                if (now - last_tick < REMOTE_CMD_COOLDOWN_TICKS) {
-                    /* 冷却期内：不更新 last_recv_cmd，让该命令在冷却期后仍被
-                     * 识别为新边沿；同时阻断反馈环路的快速振荡。 */
-                    LOG_D("Remote cmd 0x%02X ignored: cooldown (%d ticks left)",
-                          recv_cmd,
-                          (int)(REMOTE_CMD_COOLDOWN_TICKS - (now - last_tick)));
-                    goto skip_remote_cmd;
-                }
-
-                rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
-                g_sensor.last_recv_cmd = recv_cmd;
-                g_sensor.last_remote_cmd_tick = now;
-                rt_mutex_release(&g_sensor_mutex);
-
+            if (recv_cmd != last && recv_cmd != REMOTE_CMD_IDLE) {
                 if (recv_cmd == 0x01) {
                     LOG_D("Remote cmd: START PUMP (edge detected)");
                     rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
@@ -668,86 +649,32 @@ static void spi_communicate(void)
                         g_sensor.post_clear_tick  = rt_tick_get();  /* 解警后 3s 保护 */
                     }
                     rt_mutex_release(&g_sensor_mutex);
-                } else if (recv_cmd == 0x00) {
+                } else {
+                    /* 远程停止：无条件执行（命令必来自用户，无回显源，
+                     * 原先区分回显的三个守卫分支随同步机制一并废除）。
+                     * 置 user_stop_request 禁止自动重启；报警中追加 REMOTE 位
+                     * 保留原始报警原因，未报警则以 REMOTE 原因进入报警停机。 */
                     LOG_D("Remote cmd: STOP PUMP (edge detected)");
                     rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
-
+                    g_sensor.user_stop_request = 1;
+                    g_sensor.restart_delay     = 0;
+                    g_sensor.grace             = 0;
+                    if (!(g_sensor.alarm_reason & ALARM_REASON_LOCAL)) {
+                        g_sensor.alarm_reason |= ALARM_REASON_REMOTE;
+                    }
                     if (!g_sensor.alarm_active) {
-                        /* 泵正在运行 → 用户主动远程停止 */
-                        g_sensor.user_stop_request = 1;
-                        g_sensor.restart_delay     = 0;
-                        g_sensor.grace             = 0;
-                        g_sensor.alarm_reason       = ALARM_REASON_REMOTE;
                         g_sensor.alarm_active       = 1;
                         g_sensor.alarm_trigger_tick = rt_tick_get();
-                        rt_mutex_release(&g_sensor_mutex);
-                        rt_kprintf("[ALARM] >>> remote stop <<<\n");
-                        /* 用户远程停止：只开灯+断继电器，不响蜂鸣器 */
-                        rt_pin_write(ALARM_LED_PIN, PIN_LOW);    /* 低电平点亮 */
-                        rt_pin_write(ALARM_RELAY_PIN, PIN_HIGH); /* 高电平断开 */
-
-                    } else if (g_sensor.vib_alarm || g_sensor.temp_alarm || g_sensor.cur_alarm) {
-                        /* 传感器报警已激活 → 此 cmd=0x00 是 ESP32 对 pump_state=0
-                         * 的反馈回显，非用户远程操作。不修改任何状态（不设
-                         * user_stop_request、不追加 REMOTE 位），保留原始报警原因，
-                         * 确保传感器恢复后 try_clear_alarm 能正常解警。
-                         * 注意：必须用传感器标志位而非 alarm_reason 位来判断，
-                         * 因为 try_clear_alarm 的二次确认路径会清零 alarm_reason
-                         * 但不清零传感器标志，用 alarm_reason 会导致此分支失效。 */
-                        rt_mutex_release(&g_sensor_mutex);
-                        LOG_D("Remote STOP ignored: sensor alarm active"
-                              " (vib=%d temp=%d cur=%d)",
-                              g_sensor.vib_alarm, g_sensor.temp_alarm,
-                              g_sensor.cur_alarm);
-
-                    } else {
-                        /* 已在报警中，传感器标志全为 0。
-                         * 关键：区分"传感器报警恢复但 alarm_active 暂未清除"与
-                         * "用户手动停止后的反馈回显"两个完全不同的场景。
-                         *
-                         * 若 alarm_reason 中只有传感器原因位(VIB/TEMP/CUR)且无
-                         * 用户主动停止位(LOCAL/REMOTE)，说明报警原本是传感器触发，
-                         * 传感器刚恢复但 alarm_active 仍在 ALARM_MIN_HOLD_TICKS
-                         * 强制保持期内。此时 ESP32 的 cmd=0x00 是 pump_state=0
-                         * 的反馈回显，必须忽略——否则会设置 user_stop_request=1
-                         * 导致 try_clear_alarm 永远无法自动解警。 */
-                        uint8_t sensor_bits = g_sensor.alarm_reason &
-                            (ALARM_REASON_VIB | ALARM_REASON_TEMP | ALARM_REASON_CUR);
-                        uint8_t user_bits = g_sensor.alarm_reason &
-                            (ALARM_REASON_LOCAL | ALARM_REASON_REMOTE);
-                        if (sensor_bits && !user_bits) {
-                            /* 传感器报警窗口：忽略 ESP32 反馈回显 */
-                            rt_mutex_release(&g_sensor_mutex);
-                            LOG_D("Remote STOP ignored: sensor reason window"
-                                  " (reason=0x%02X vib=%d temp=%d cur=%d)",
-                                  g_sensor.alarm_reason,
-                                  g_sensor.vib_alarm, g_sensor.temp_alarm,
-                                  g_sensor.cur_alarm);
-                        } else if (sensor_bits == 0 && user_bits == 0) {
-                            /* ALARM_MIN_HOLD_TICKS 保持窗口：传感器已全部恢复
-                             * 但 alarm_active 仍在 3s 强制保持期内。ESP32 发来的
-                             * STOP(0x00) 是 pump_state=0 的反馈回显，必须忽略，
-                             * 否则误设 user_stop_request=1 将导致永久死锁。 */
-                            rt_mutex_release(&g_sensor_mutex);
-                            LOG_D("Remote STOP ignored: hold window"
-                                  " (reason=0x%02X)", g_sensor.alarm_reason);
-                        } else {
-                            /* 真正用户手动停止的报警 → 正常处理 */
-                            g_sensor.user_stop_request = 1;
-                            g_sensor.restart_delay     = 0;
-                            g_sensor.grace             = 0;
-                            if (!(g_sensor.alarm_reason & ALARM_REASON_LOCAL)) {
-                                g_sensor.alarm_reason |= ALARM_REASON_REMOTE;
-                            }
-                            rt_mutex_release(&g_sensor_mutex);
-                            rt_kprintf("[ALARM] >>> remote stop (during alarm, reason=0x%02X) <<<\n",
-                                       g_sensor.alarm_reason);
-                        }
                     }
+                    rt_mutex_release(&g_sensor_mutex);
+                    rt_kprintf("[ALARM] >>> remote stop (reason=0x%02X) <<<\n",
+                               g_sensor.alarm_reason);
+                    /* 用户远程停止：只开灯+断继电器，不响蜂鸣器 */
+                    rt_pin_write(ALARM_LED_PIN, PIN_LOW);    /* 低电平点亮 */
+                    rt_pin_write(ALARM_RELAY_PIN, PIN_HIGH); /* 高电平断开 */
                 }
             }
         }
-skip_remote_cmd: ;
     }
 }
 
@@ -846,141 +773,402 @@ static void lcd_display_update(void)
  * 故障类型通过 g_sensor.fault_type 共享给 LCD/SPI，
  * 振动报警时 LCD 显示具体故障类型（不平衡/不对中/汽蚀/轴承故障）。
  */
+//static void vib_monitor_thread_entry(void *parameter)
+//{
+//    struct mpu6xxx_3axes accel;
+//    int fail_count = 0;
+//
+//    static float32_t fft_buf_x[FFT_SIZE];
+//    static float32_t fft_buf_y[FFT_SIZE];
+//    static float32_t fft_buf_z[FFT_SIZE];
+//    int fft_collecting = 0;
+//    int fft_idx = 0;
+//
+//    fft_analysis_init(NULL);
+//    if (fft_timer_init() != 0)
+//        LOG_E("FFT sample timer init failed");
+//
+//    /* 直接进入连续 FFT 采集模式 */
+//    fft_collecting = 1;
+//    fft_timer_start();
+//
+//    while (1)
+//    {
+//        feed_dog();
+//
+//        if (fft_collecting)
+//            fft_timer_wait(RT_WAITING_FOREVER);
+//
+//        if (mpu6050_read_data(&accel) == 0)
+//        {
+//            fail_count = 0;
+//
+//            /* 清除传感器故障标志 */
+//            rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+//            g_sensor.sensor_fault &= ~SENSOR_FAULT_MPU6050;
+//            rt_mutex_release(&g_sensor_mutex);
+//
+//            int32_t sq = (int32_t)accel.x * accel.x
+//                       + (int32_t)accel.y * accel.y
+//                       + (int32_t)accel.z * accel.z;
+//
+//            /* ---- 振动报警边沿检测 ---- */
+//            int new_vib_alarm = 0;
+//            int vib_recovered = 0;
+//            uint32_t vib_thr;
+//
+//            rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+//            vib_thr = g_sensor.vib_threshold;
+//            g_sensor.accel = accel;
+//            g_sensor.vib_sq_sum = sq;
+//
+//            int over = (sq > (int32_t)vib_thr);
+//            /* 解警后冷却期：跳过振动检测 */
+//            if (!g_sensor.alarm_active &&
+//                rt_tick_get() - g_sensor.post_clear_tick < POST_CLEAR_VIB_GRACE_TICKS)
+//                over = 0;
+//
+//            if (over && !g_sensor.vib_alarm) {
+//                g_sensor.vib_alarm = 1;
+//                g_sensor.alarm_reason |= ALARM_REASON_VIB;
+//                g_sensor.alarm_cnt_vib++;
+//                if (!g_sensor.alarm_active) {
+//                    g_sensor.alarm_active = 1;
+//                    g_sensor.alarm_trigger_tick = rt_tick_get();
+//                }
+//                new_vib_alarm = 1;
+//            } else if (!over && g_sensor.vib_alarm) {
+//                g_sensor.vib_alarm = 0;
+//                if (!g_sensor.alarm_active ||
+//                    g_sensor.temp_alarm || g_sensor.cur_alarm)
+//                    g_sensor.alarm_reason &= ~ALARM_REASON_VIB;
+//                vib_recovered = 1;
+//            } else {
+//                g_sensor.vib_alarm = over ? 1 : 0;
+//            }
+//            rt_mutex_release(&g_sensor_mutex);
+//
+//            if (new_vib_alarm) {
+//                rt_kprintf("[ALARM] Vibration: sq_sum=%ld > threshold=%lu\n",
+//                           (long)sq, (unsigned long)vib_thr);
+//                trigger_alarm();
+//            }
+//            if (vib_recovered) {
+//                LOG_D("Vibration recovered");
+//                try_clear_alarm();
+//            }
+//
+//            /* ---- FFT 数据采集 ---- */
+//            if (fft_collecting) {
+//                fft_buf_x[fft_idx] = (float32_t)accel.x;
+//                fft_buf_y[fft_idx] = (float32_t)accel.y;
+//                fft_buf_z[fft_idx] = (float32_t)accel.z;
+//                fft_idx++;
+//
+//                /* 每 80 次采样（约 200ms）推送一次实时振动数据 */
+//                if ((fft_idx % 80) == 0) {
+//                    spi_communicate();
+//                    lcd_display_update();
+//                }
+//
+//                if (fft_idx >= FFT_SIZE) {
+//                    fft_collecting = 0;
+//                    fft_idx = 0;
+//                    fft_timer_stop();
+//                    feed_dog();
+//
+//                   // remove_dc_offset(fft_buf_x, FFT_SIZE);
+//                    //remove_dc_offset(fft_buf_y, FFT_SIZE);
+//                    //remove_dc_offset(fft_buf_z, FFT_SIZE);
+//
+//                    float rpm = 0.0f;
+//                    pump_fault_type_t fault = fft_analyze(fft_buf_x, fft_buf_y, fft_buf_z,
+//                                                          FFT_SIZE, &rpm);
+//                    feed_dog();
+//
+//                    /* 下采样频谱 */
+//                    const float32_t *src = fft_get_spectrum();
+//                    uint32_t src_bins = fft_get_spectrum_bins();
+//                    rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+//                    for (int i = 0; i < FFT_DISPLAY_BINS; i++) {
+//                        float idx_f = (float)i * src_bins / FFT_DISPLAY_BINS;
+//                        int idx0 = (int)idx_f;
+//                        int idx1 = idx0 + 1;
+//                        if (idx1 >= (int)src_bins) idx1 = src_bins - 1;
+//                        float val = src[idx0] + (src[idx1] - src[idx0]) * (idx_f - idx0);
+//                        if (val > 65535.0f) val = 65535.0f;
+//                        g_sensor.fft_spectrum[i] = (uint16_t)val;
+//                    }
+//                    g_sensor.fft_last_rpm = rpm;
+//                    g_sensor.fft_last_fault = (uint8_t)fault;
+//                    g_sensor.fft_spectrum_fresh = 1;
+//                    rt_mutex_release(&g_sensor_mutex);
+//
+//                    /* 故障统计与维修建议 */
+//                    rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+//                    g_sensor.fault_type = (uint8_t)fault;
+//                    g_sensor.fft_rpm = rpm;
+//                    switch (fault) {
+//                        case PUMP_FAULT_IMBALANCE:    g_sensor.fault_cnt_imbalance++;    break;
+//                        case PUMP_FAULT_MISALIGNMENT: g_sensor.fault_cnt_misalignment++; break;
+//                        case PUMP_FAULT_CAVITATION:   g_sensor.fault_cnt_cavitation++;   break;
+//                        case PUMP_FAULT_BEARING:      g_sensor.fault_cnt_bearing++;      break;
+//                        default: break;
+//                    }
+//
+//                    #define FAULT_STREAK_THRESHOLD  10
+//                    #define SUGGESTION_CLEAR_CNT    3
+//                    if ((uint8_t)fault == g_sensor.fault_streak_type)
+//                        g_sensor.fault_streak_count++;
+//                    else {
+//                        g_sensor.fault_streak_type = (uint8_t)fault;
+//                        g_sensor.fault_streak_count = 1;
+//                    }
+//                    if (fault != PUMP_FAULT_NONE &&
+//                        g_sensor.fault_streak_count >= FAULT_STREAK_THRESHOLD) {
+//                        g_sensor.suggestion_fault = (uint8_t)fault;
+//                        g_sensor.suggestion_clear_cnt = 0;
+//                    }
+//                    if (g_sensor.suggestion_fault != PUMP_FAULT_NONE) {
+//                        if ((uint8_t)fault != g_sensor.suggestion_fault) {
+//                            g_sensor.suggestion_clear_cnt++;
+//                            if (g_sensor.suggestion_clear_cnt >= SUGGESTION_CLEAR_CNT) {
+//                                g_sensor.suggestion_fault = PUMP_FAULT_NONE;
+//                                g_sensor.suggestion_clear_cnt = 0;
+//                            }
+//                        } else {
+//                            g_sensor.suggestion_clear_cnt = 0;
+//                        }
+//                    }
+//                    rt_mutex_release(&g_sensor_mutex);
+//
+//                    rt_kprintf("[FFT] %s (RPM≈%.0f)\n", fft_fault_name(fault), (double)rpm);
+//                    if (fault != PUMP_FAULT_NONE && !g_sensor.vib_alarm)
+//                        LOG_I("[FFT] Fault detected below threshold");
+//
+//                    spi_communicate();
+//                    lcd_display_update();
+//
+//                    /* 无缝重启下一轮采集 */
+//                    fft_collecting = 1;
+//                    fft_idx = 0;
+//                    fft_timer_start();
+//                }
+//            }
+//        }
+//        else  /* 读取失败 */
+//        {
+//            fail_count++;
+//            LOG_E("MPU6050 read failed (cnt=%d)", fail_count);
+//
+//            rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+//            g_sensor.sensor_fault |= SENSOR_FAULT_MPU6050;
+//            g_sensor.accel.x = g_sensor.accel.y = g_sensor.accel.z = 0;
+//            g_sensor.vib_sq_sum = 0;
+//            g_sensor.vib_alarm = 0;
+//            g_sensor.alarm_reason &= ~ALARM_REASON_VIB;
+//            rt_mutex_release(&g_sensor_mutex);
+//
+//            mpu6050_reinit();
+//            try_clear_alarm();
+//
+//            if (fft_collecting) {
+//                fft_collecting = 0;
+//                fft_idx = 0;
+//                fft_timer_stop();
+//                LOG_W("[FFT] Collection aborted due to sensor failure");
+//                feed_dog();
+//            }
+//
+//            rt_thread_mdelay(1000);
+//        }
+//    }
+//}
+
 static void vib_monitor_thread_entry(void *parameter)
 {
     struct mpu6xxx_3axes accel;
     int fail_count = 0;
+    int log_tick  = 0;
+    int spi_tick  = 0;        /* SPI+LCD 周期计数器 */
+    int alarm_retry_tick = 0;  /* 报警恢复重试计数器（独立于 FFT 状态） */
 
+    /* ── FFT 数据采集缓冲区（静态分配，~6KB） ── */
     static float32_t fft_buf_x[FFT_SIZE];
     static float32_t fft_buf_y[FFT_SIZE];
     static float32_t fft_buf_z[FFT_SIZE];
-    int fft_collecting = 0;
-    int fft_idx = 0;
+    int fft_collecting = 0;   /* 0=正常模式, 1=FFT采集中 */
+    int fft_idx = 0;          /* 当前采集索引 */
 
-    fft_analysis_init(NULL);
-    if (fft_timer_init() != 0)
-        LOG_E("FFT sample timer init failed");
 
-    /* 直接进入连续 FFT 采集模式 */
-    fft_collecting = 1;
-    fft_timer_start();
+
+    /* 初始化 CMSIS-DSP FFT 引擎 */
+    fft_analysis_init(NULL);   /* NULL → 使用 PUMP_DIAG_CONFIG_DEFAULT */
+
+    /* 初始化 400Hz 硬件采样定时器（替代 mdelay 不精确延时） */
+    if (fft_timer_init() != 0) {
+        LOG_E("FFT sample timer init failed — spectrum stability degraded");
+    }
 
     while (1)
     {
+        /* ═══ 每次循环开始必喂狗，确保看门狗不超时 ═══ */
         feed_dog();
 
-        if (fft_collecting)
+        /* FFT 采集模式：阻塞等待 400Hz 硬件定时器节拍（精确 2.5ms），
+         * 替代 rt_thread_mdelay(2) 的不精确延时，消除采样时序抖动 */
+        if (fft_collecting) {
             fft_timer_wait(RT_WAITING_FOREVER);
+        }
 
-        if (mpu6050_read_data(&accel) == 0)
+        if (mpu6050_read_data(&accel) == 0)//读取数据成功
         {
-            fail_count = 0;
+            fail_count = 0;//清零失败标志
 
-            /* 清除传感器故障标志 */
+            /* 读取成功 → 清除 MPU6050 故障标志 */
             rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
             g_sensor.sensor_fault &= ~SENSOR_FAULT_MPU6050;
             rt_mutex_release(&g_sensor_mutex);
 
+            //计算振动加速度平方和
             int32_t sq = (int32_t)accel.x * accel.x
                        + (int32_t)accel.y * accel.y
                        + (int32_t)accel.z * accel.z;
 
-            /* ---- 振动报警边沿检测 ---- */
-            int new_vib_alarm = 0;
-            int vib_recovered = 0;
-            uint32_t vib_thr;
+            int was_alarm_before, was_normal, vib_recovered;
+            int should_trigger = 0;
+            int in_vib_grace = 0;  /* 解警后振动冷却期内跳过检测 */
 
+            /* 更新共享数据 + 检测报警边沿
+             * 同时读取当前阈值（可能已被 LCD 修改） */
             rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
-            vib_thr = g_sensor.vib_threshold;
-            g_sensor.accel = accel;
+            uint32_t vib_thr = g_sensor.vib_threshold;
+            g_sensor.accel      = accel;
             g_sensor.vib_sq_sum = sq;
 
-            int over = (sq > (int32_t)vib_thr);
-            /* 解警后冷却期：跳过振动检测 */
-            if (!g_sensor.alarm_active &&
-                rt_tick_get() - g_sensor.post_clear_tick < POST_CLEAR_VIB_GRACE_TICKS)
-                over = 0;
+            int over_threshold = (sq > (int32_t)vib_thr);
 
-            if (over && !g_sensor.vib_alarm) {
-                g_sensor.vib_alarm = 1;
+            /* 解警后冷却期：跳过振动报警检测，防止泵重启时的启动浪涌误触发 */
+            if (!g_sensor.alarm_active) {
+                in_vib_grace = (rt_tick_get() - g_sensor.post_clear_tick
+                                < POST_CLEAR_VIB_GRACE_TICKS);
+            }
+
+            was_alarm_before = g_sensor.vib_alarm;//读取之前的振动报警位
+            was_normal = !g_sensor.vib_alarm && over_threshold && !in_vib_grace;//之前振动没报警并且现在超过阈值（且不在冷却期）
+            g_sensor.vib_alarm = over_threshold ? 1 : 0;//置报警位
+            vib_recovered = was_alarm_before && !over_threshold;//之前振动报警并且现在没有超过阈值
+
+
+
+            //如果是之前没振动报警并且现在超过阈值
+            if (was_normal) {
                 g_sensor.alarm_reason |= ALARM_REASON_VIB;
-                g_sensor.alarm_cnt_vib++;
+                g_sensor.alarm_cnt_vib++;    /* 异常振动报警次数+1 */
+                //如果之前没有系统没有处于报警中，就置位全局报警位
                 if (!g_sensor.alarm_active) {
-                    g_sensor.alarm_active = 1;
-                    g_sensor.alarm_trigger_tick = rt_tick_get();
+                    g_sensor.alarm_active       = 1;
+                    g_sensor.alarm_trigger_tick = rt_tick_get();//获取报警时候的时间
                 }
-                new_vib_alarm = 1;
-            } else if (!over && g_sensor.vib_alarm) {
-                g_sensor.vib_alarm = 0;
-                if (!g_sensor.alarm_active ||
-                    g_sensor.temp_alarm || g_sensor.cur_alarm)
+                /* 即使 alarm_active 已置位（如 INA219 重试循环已将硬件恢复
+                   正常），也必须调用 alarm_start() 确保继电器/蜂鸣器正确反映
+                   本次新产生的振动报警 */
+                should_trigger = 1;
+            }
+
+
+            //如果之前振动报警并且现在没有超过阈值
+            if (vib_recovered) {
+                //如果系统不处于报警中或者有其他传感器报警，就清除振动原因的标志位
+                if (!g_sensor.alarm_active
+                    || g_sensor.temp_alarm || g_sensor.cur_alarm)
                     g_sensor.alarm_reason &= ~ALARM_REASON_VIB;
-                vib_recovered = 1;
-            } else {
-                g_sensor.vib_alarm = over ? 1 : 0;
             }
             rt_mutex_release(&g_sensor_mutex);
 
-            if (new_vib_alarm) {
+
+
+
+
+            /* 振动报警通过统一的 trigger_alarm() 入口，
+               确保继电器/蜂鸣器状态与其他传感器报警一致 */
+            if (should_trigger) {
+                should_trigger = 0;
                 rt_kprintf("[ALARM] Vibration: sq_sum=%ld > threshold=%lu\n",
                            (long)sq, (unsigned long)vib_thr);
                 trigger_alarm();
             }
+
+
+            //如果之前振动报警并且现在没有超过阈值
             if (vib_recovered) {
-                LOG_D("Vibration recovered");
+                LOG_D("Vibration recovered — checking if alarm can be cleared");
                 try_clear_alarm();
             }
 
-            /* ---- FFT 数据采集 ---- */
+
+
+
+
+            /* ── FFT 数据采集（400Hz 突发模式） ── */
             if (fft_collecting) {
+                /* 正在采集中 → 存入缓冲区 */
                 fft_buf_x[fft_idx] = (float32_t)accel.x;
                 fft_buf_y[fft_idx] = (float32_t)accel.y;
                 fft_buf_z[fft_idx] = (float32_t)accel.z;
                 fft_idx++;
 
-                /* 每 80 次采样（约 200ms）推送一次实时振动数据 */
-                if ((fft_idx % 80) == 0) {
-                    spi_communicate();
-                    lcd_display_update();
-                }
-
                 if (fft_idx >= FFT_SIZE) {
+                    /* 采集完成 → 停止定时器，喂狗后执行 FFT 分析 */
                     fft_collecting = 0;
                     fft_idx = 0;
-                    fft_timer_stop();
-                    feed_dog();
+                    fft_timer_stop();  /* 暂停定时器，FFT 计算期间不产生多余中断 */
 
-                   // remove_dc_offset(fft_buf_x, FFT_SIZE);
-                    //remove_dc_offset(fft_buf_y, FFT_SIZE);
-                    //remove_dc_offset(fft_buf_z, FFT_SIZE);
+                    feed_dog();  /* FFT 计算前喂狗 */
+
+                    /* 去重力直流偏置，防止频谱泄露（防御性调用；
+                     * axis_fft() 内部也会去直流，此处显式调用确保 buf 数据本身正确） */
+                    remove_dc_offset(fft_buf_x, FFT_SIZE);
+                    remove_dc_offset(fft_buf_y, FFT_SIZE);
+                    remove_dc_offset(fft_buf_z, FFT_SIZE);
 
                     float rpm = 0.0f;
-                    pump_fault_type_t fault = fft_analyze(fft_buf_x, fft_buf_y, fft_buf_z,
-                                                          FFT_SIZE, &rpm);
-                    feed_dog();
+                    pump_fault_type_t fault = fft_analyze(
+                        fft_buf_x, fft_buf_y, fft_buf_z, FFT_SIZE, &rpm);
 
-                    /* 下采样频谱 */
-                    const float32_t *src = fft_get_spectrum();
-                    uint32_t src_bins = fft_get_spectrum_bins();
-                    rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
-                    for (int i = 0; i < FFT_DISPLAY_BINS; i++) {
-                        float idx_f = (float)i * src_bins / FFT_DISPLAY_BINS;
-                        int idx0 = (int)idx_f;
-                        int idx1 = idx0 + 1;
-                        if (idx1 >= (int)src_bins) idx1 = src_bins - 1;
-                        float val = src[idx0] + (src[idx1] - src[idx0]) * (idx_f - idx0);
-                        if (val > 65535.0f) val = 65535.0f;
-                        g_sensor.fft_spectrum[i] = (uint16_t)val;
+                    feed_dog();  /* FFT 计算后喂狗 */
+
+                    /* ── 下采样频谱 → g_sensor（120 bins，适配 LCD 240px 宽度） ── */
+                    {
+                        const float32_t *src = fft_get_spectrum();
+                        uint32_t src_bins = fft_get_spectrum_bins();  /* 256 */
+
+                        rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+                        for (int i = 0; i < FFT_DISPLAY_BINS; i++) {
+                            /* 线性映射：display_bin → 源 bin 范围，取区间最大值 */
+                            float idx_f = (float)i * (float)src_bins / (float)FFT_DISPLAY_BINS;
+                            int   idx0  = (int)idx_f;
+                            int   idx1  = idx0 + 1;
+                            if (idx1 >= (int)src_bins) idx1 = (int)src_bins - 1;
+
+                            float v0 = src[idx0];
+                            float v1 = src[idx1];
+                            float frac = idx_f - (float)idx0;
+                            float val  = v0 + (v1 - v0) * frac;   /* 线性插值 */
+                            if (val > 65535.0f) val = 65535.0f;
+
+                            g_sensor.fft_spectrum[i] = (uint16_t)val;
+                        }
+                        g_sensor.fft_last_rpm   = rpm;
+                        g_sensor.fft_last_fault = (uint8_t)fault;
+                        g_sensor.fft_spectrum_fresh = 1;
+                        rt_mutex_release(&g_sensor_mutex);
                     }
-                    g_sensor.fft_last_rpm = rpm;
-                    g_sensor.fft_last_fault = (uint8_t)fault;
-                    g_sensor.fft_spectrum_fresh = 1;
-                    rt_mutex_release(&g_sensor_mutex);
 
-                    /* 故障统计与维修建议 */
                     rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
                     g_sensor.fault_type = (uint8_t)fault;
-                    g_sensor.fft_rpm = rpm;
+                    g_sensor.fft_rpm    = rpm;
+                    /* 累加故障发生次数（LCD 右侧显示，正常状态不计） */
                     switch (fault) {
                         case PUMP_FAULT_IMBALANCE:    g_sensor.fault_cnt_imbalance++;    break;
                         case PUMP_FAULT_MISALIGNMENT: g_sensor.fault_cnt_misalignment++; break;
@@ -988,63 +1176,132 @@ static void vib_monitor_thread_entry(void *parameter)
                         case PUMP_FAULT_BEARING:      g_sensor.fault_cnt_bearing++;      break;
                         default: break;
                     }
+                    /* ── 连续故障跟踪（维修建议的显示/隐藏） ── */
+                    #define FAULT_STREAK_THRESHOLD  10    /* 连续 N 次触发建议 */
+                    #define SUGGESTION_CLEAR_CNT    3     /* 连续 N 次非该类型清除建议 */
 
-                    #define FAULT_STREAK_THRESHOLD  10
-                    #define SUGGESTION_CLEAR_CNT    3
-                    if ((uint8_t)fault == g_sensor.fault_streak_type)
+                    /* 更新连续故障 streak */
+                    if ((uint8_t)fault == g_sensor.fault_streak_type) {
                         g_sensor.fault_streak_count++;
-                    else {
-                        g_sensor.fault_streak_type = (uint8_t)fault;
+                    } else {
+                        g_sensor.fault_streak_type  = (uint8_t)fault;
                         g_sensor.fault_streak_count = 1;
                     }
-                    if (fault != PUMP_FAULT_NONE &&
-                        g_sensor.fault_streak_count >= FAULT_STREAK_THRESHOLD) {
-                        g_sensor.suggestion_fault = (uint8_t)fault;
+
+                    /* 连续 >= 10 次 → 激活/更新建议 */
+                    if (fault != PUMP_FAULT_NONE && g_sensor.fault_streak_count >= FAULT_STREAK_THRESHOLD) {
+                        g_sensor.suggestion_fault     = (uint8_t)fault;
                         g_sensor.suggestion_clear_cnt = 0;
                     }
+
+                    /* 建议已激活时，检查是否连续 3 次未检测到该类型 → 清除 */
                     if (g_sensor.suggestion_fault != PUMP_FAULT_NONE) {
                         if ((uint8_t)fault != g_sensor.suggestion_fault) {
                             g_sensor.suggestion_clear_cnt++;
                             if (g_sensor.suggestion_clear_cnt >= SUGGESTION_CLEAR_CNT) {
-                                g_sensor.suggestion_fault = PUMP_FAULT_NONE;
+                                g_sensor.suggestion_fault     = PUMP_FAULT_NONE;
                                 g_sensor.suggestion_clear_cnt = 0;
                             }
                         } else {
-                            g_sensor.suggestion_clear_cnt = 0;
+                            g_sensor.suggestion_clear_cnt = 0;  /* 再次检测到，重置清除计数 */
                         }
                     }
                     rt_mutex_release(&g_sensor_mutex);
 
-                    rt_kprintf("[FFT] %s (RPM≈%.0f)\n", fft_fault_name(fault), (double)rpm);
-                    if (fault != PUMP_FAULT_NONE && !g_sensor.vib_alarm)
-                        LOG_I("[FFT] Fault detected below threshold");
+                    rt_kprintf("[FFT] Analysis complete: %s (RPM≈%.0f)\n",
+                               fft_fault_name(fault), (double)rpm);
 
+                    /* 若诊断出故障且未触发振动报警，记录但不强制触发
+                       （故障诊断是预警性质，不影响现有阈值报警逻辑） */
+                    if (fault != PUMP_FAULT_NONE && !g_sensor.vib_alarm) {
+                        LOG_I("[FFT] Fault detected but below alarm threshold — "
+                              "pre-warning only");
+                    }
+
+                    /* FFT 完成后立即做一次 SPI+LCD 更新，让外界看到最新诊断结果 */
                     spi_communicate();
                     lcd_display_update();
+                    spi_tick = 0;  /* 重置计数器 */
 
-                    /* 无缝重启下一轮采集 */
+                    /* 立即重启下一轮 FFT 采集（连续模式） */
                     fft_collecting = 1;
                     fft_idx = 0;
-                    fft_timer_start();
+                    fft_timer_start();  /* 重启 400Hz 精确采样节拍 */
                 }
             }
+
+            /* 降频日志：每 500ms 打印一次 */
+            if (++log_tick >= 25) {
+                log_tick = 0;
+                LOG_D("VIB: x=%6d y=%6d z=%6d sq=%10d alarm=%d%s",
+                      accel.x, accel.y, accel.z, sq, over_threshold,
+                      fft_collecting ? " [FFT]" : "");
+            }
+
+            /* 每 ~200ms 做一次 SPI 通信 + LCD 更新。
+             * 关键修复：FFT 采集期间跳过 SPI+LCD，避免 400Hz 采样率下
+             * SPI 风暴和互斥锁争用。但报警恢复重试继续运行。 */
+            if (!fft_collecting) {
+                if (++spi_tick >= VIB_SPI_LCD_INTERVAL) {
+                    spi_tick = 0;
+                    spi_communicate();
+                    lcd_display_update();
+                }
+            }
+
+            /* 报警恢复电平重试：独立于 FFT 采集状态，持续运行。
+             * vib_recovered 是边沿触发（仅一次），若 ALARM_MIN_HOLD_TICKS
+             * 未到导致 try_clear_alarm 失败，此路径确保后续重试不会因
+             * 连续 FFT 模式（fft_collecting 始终为 1）而被跳过。
+             * 条件：振动不超标 + 报警活跃 + vib_alarm 已被清除 */
+            if (++alarm_retry_tick >= VIB_SPI_LCD_INTERVAL) {
+                alarm_retry_tick = 0;
+                if (!over_threshold) {
+                    int active, vib_ok;
+                    rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+                    active = g_sensor.alarm_active;
+                    vib_ok = !g_sensor.vib_alarm;
+                    rt_mutex_release(&g_sensor_mutex);
+                    if (active && vib_ok) {
+                        try_clear_alarm();
+                    }
+                }
+            }
+
+            /* ── FFT 采集：首次启动 + 上一轮完成后自动重启 ── */
+            if (!fft_collecting) {
+                fft_collecting = 1;
+                fft_idx = 0;
+                fft_timer_start();  /* 启动 400Hz 精确采样定时器 */
+                LOG_I("[FFT] Starting %dHz burst collection (%d samples, %.2fs)...",
+                      (int)SAMPLE_RATE_HZ, FFT_SIZE, (double)FFT_COLLECT_MS / 1000.0);
+            }
         }
-        else  /* 读取失败 */
+        else
         {
+            /* 读失败计数 + 退避 */
             fail_count++;
-            LOG_E("MPU6050 read failed (cnt=%d)", fail_count);
+            LOG_E("MPU6050 read failed (cnt=%d) — reinitializing", fail_count);
 
-            rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
-            g_sensor.sensor_fault |= SENSOR_FAULT_MPU6050;
-            g_sensor.accel.x = g_sensor.accel.y = g_sensor.accel.z = 0;
-            g_sensor.vib_sq_sum = 0;
-            g_sensor.vib_alarm = 0;
-            g_sensor.alarm_reason &= ~ALARM_REASON_VIB;
-            rt_mutex_release(&g_sensor_mutex);
 
-            mpu6050_reinit();
-            try_clear_alarm();
 
+                  rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+                            g_sensor.sensor_fault |= SENSOR_FAULT_MPU6050;
+                            g_sensor.accel.x      = 0;
+                            g_sensor.accel.y      = 0;
+                            g_sensor.accel.z      = 0;
+                            g_sensor.vib_sq_sum   = 0;
+                            /* 传感器故障时清除振动报警标志，避免报警永久卡死 */
+                            g_sensor.vib_alarm    = 0;
+                            g_sensor.alarm_reason &= ~ALARM_REASON_VIB;
+                  rt_mutex_release(&g_sensor_mutex);
+
+                  mpu6050_reinit();
+
+                  /* 传感器故障后尝试解警（若其他传感器正常则清除全局报警） */
+                  try_clear_alarm();
+
+            /* 传感器故障时中止 FFT 采集、停止定时器并喂狗 */
             if (fft_collecting) {
                 fft_collecting = 0;
                 fft_idx = 0;
@@ -1052,11 +1309,20 @@ static void vib_monitor_thread_entry(void *parameter)
                 LOG_W("[FFT] Collection aborted due to sensor failure");
                 feed_dog();
             }
+        }
 
-            rt_thread_mdelay(1000);
+        /* ── 延时：FFT 采集时由硬件定时器控制节拍（循环顶部 fft_timer_wait），
+         *      此处仅非采集模式使用 mdelay ── */
+        if (!fft_collecting) {
+            if (fail_count > 0) {
+                rt_thread_mdelay(1000);  /* 退避：1000ms 间隔，降低 CPU 占用 */
+            } else {
+                rt_thread_mdelay(VIB_SAMPLE_PERIOD_MS);
+            }
         }
     }
 }
+
 
 /* ==================== INA219 电参数监测线程（新） ==================== */
 /*
@@ -1641,8 +1907,8 @@ static void temp_monitor_thread_entry(void *parameter)
                         if (g_sensor.temp_alarm) {
                             g_sensor.temp_alarm = 0;
                             /* 仅当报警未活跃或仍有其他传感器报警时才清除 TEMP 位，
-                               防止最后一个恢复的传感器清零 alarm_reason 后
-                               ESP32 误同步 pump_cmd=0 造成死锁 */
+                               防止最后一个恢复的传感器在报警保持窗口内清零
+                               alarm_reason，导致联网端停机原因显示丢失 */
                             if (!g_sensor.alarm_active
                                 || g_sensor.vib_alarm || g_sensor.cur_alarm)
                                 g_sensor.alarm_reason &= ~ALARM_REASON_TEMP;
@@ -1741,6 +2007,8 @@ static int system_hw_init(void)
     g_sensor.cur_threshold  = CUR_ALARM_THRESHOLD;
     g_sensor.temp_threshold = TEMP_ALARM_THRESHOLD;
     g_sensor.threshold_modified = 0;
+    /* 远程命令边沿基准初始为空闲值，防止零初始化(0x00)吞掉上电后的首条停止脉冲 */
+    g_sensor.last_recv_cmd  = REMOTE_CMD_IDLE;
     LOG_I("Threshold defaults: vib=%lu, cur=%d mA, temp=%ld (0.1°C)",
           (unsigned long)g_sensor.vib_threshold,
           (int)g_sensor.cur_threshold,

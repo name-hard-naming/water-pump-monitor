@@ -1069,13 +1069,9 @@
             } else if (stopReason) {
                 reasonEl.textContent = '停机原因: ' + stopReason;
                 reasonEl.style.color = (stopReason === '传感器报警停机') ? '#ef4444' : '#f59e0b';
-            } else if (status.includes('停止')) {
-                reasonEl.textContent = '停机原因: 远程控制停止';
-                reasonEl.style.color = '#f59e0b';
-            } else if (status.includes('故障')) {
-                reasonEl.textContent = '停机原因: 传感器报警停机';
-                reasonEl.style.color = '#ef4444';
             } else {
+                /* 只信主控端上报的 stop_reason（按 alarm_reason 位翻译），
+                   不再按 status 字符串反推，避免把普通停止误标为远程控制停止 */
                 reasonEl.textContent = '';
             }
 

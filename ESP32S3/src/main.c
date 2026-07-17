@@ -67,6 +67,7 @@ static EventGroupHandle_t s_wifi_event_group;
 #define ALARM_REASON_TEMP  0x02
 #define ALARM_REASON_CUR   0x04
 #define ALARM_REASON_LOCAL 0x08   /* 本地 LCD 按钮停止 */
+#define ALARM_REASON_REMOTE 0x10  /* 远程控制停止 */
 
 /* ==================== 传感器故障位标志 ==================== */
 #define SENSOR_FAULT_MPU6050  0x01
@@ -190,7 +191,16 @@ static pump_frame_t g_shared_pump_data;
 static bool g_new_data_flag = false;
 static SemaphoreHandle_t g_data_mutex = NULL;
 
-static uint8_t pump_cmd = 1;                // 远程控制命令：1=启动，0=停止
+/* ── 远程控制命令（事件式脉冲，非持续电平） ──
+ * 网页命令到达时连发 PUMP_CMD_BURST_FRAMES 帧命令值（抗单帧损坏），
+ * 发完回到 IDLE。命令前后必有 IDLE，主控端边沿检测永不丢事件。
+ * 超时兜底：主控重启期间 burst 冻结，复位后不重放陈旧命令。 */
+#define PUMP_CMD_IDLE          0x02         // 空闲：无待执行命令
+#define PUMP_CMD_BURST_FRAMES  20           // 每条命令连发帧数
+#define PUMP_CMD_EXPIRE_MS     3000         // 命令有效期
+static volatile uint8_t    cmd_value = PUMP_CMD_IDLE;  // 当前命令值 (0=停止,1=启动)
+static volatile uint8_t    cmd_burst = 0;              // 剩余发送帧数
+static volatile TickType_t cmd_tick  = 0;              // 命令到达时刻
 
 static esp_mqtt_client_handle_t mqtt_client = NULL;
 
@@ -482,11 +492,15 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
             /* ── 水泵控制命令 (/pump/control) ── */
             if (strstr(topic, "control")) {
                 if (strstr(data, "\"start\"")) {
-                    pump_cmd = 1;
-                    ESP_LOGI(TAG, "Pump CMD -> START");
+                    cmd_value = 1;
+                    cmd_burst = PUMP_CMD_BURST_FRAMES;
+                    cmd_tick  = xTaskGetTickCount();
+                    ESP_LOGI(TAG, "Pump CMD -> START (burst)");
                 } else if (strstr(data, "\"stop\"")) {
-                    pump_cmd = 0;
-                    ESP_LOGI(TAG, "Pump CMD -> STOP");
+                    cmd_value = 0;
+                    cmd_burst = PUMP_CMD_BURST_FRAMES;
+                    cmd_tick  = xTaskGetTickCount();
+                    ESP_LOGI(TAG, "Pump CMD -> STOP (burst)");
                 }
             }
             /* ── 阈值修改 (/pump/threshold) ── */
@@ -695,7 +709,15 @@ static void spi_slave_task(void *pvParameters)
         /* head = 0x55AA (小端序: 低字节在前) */
         send_buf[0] = 0xAA;  /* head low byte */
         send_buf[1] = 0x55;  /* head high byte */
-        send_buf[2] = pump_cmd;
+        /* 命令脉冲：burst 帧内发送命令值，之后回到 IDLE */
+        if (cmd_burst > 0 &&
+            (xTaskGetTickCount() - cmd_tick) * portTICK_PERIOD_MS < PUMP_CMD_EXPIRE_MS) {
+            send_buf[2] = cmd_value;
+            cmd_burst--;
+        } else {
+            cmd_burst = 0;
+            send_buf[2] = PUMP_CMD_IDLE;
+        }
         /* send_buf[3] = sub_cmd, 默认为 0 */
 
         /* 检查是否有网页端阈值更新需要发送给主控 */
@@ -966,78 +988,13 @@ static void spi_slave_task(void *pvParameters)
                     xSemaphoreGive(g_spi_tick_mutex);
                 }
 
-                // 处理复位通知（bit7）
+                // 复位通知（bit7）：事件式命令模型下无需处理，仅记录日志
                 if (local_recv.sensor.pump_state & 0x80) {
-                    pump_cmd = 1;
-                    ESP_LOGI(TAG, "[SPI] Reset notify, pump_cmd=1");
+                    ESP_LOGI(TAG, "[SPI] Master reset notify");
                 }
                 // 提取实际水泵运行状态（0=停止, 1=运行）
                 uint8_t actual_state = local_recv.sensor.pump_state & 0x7F;
                 local_recv.sensor.pump_state = actual_state;
-
-                // 提取报警原因，用于区分"传感器报警停机"和"用户主动停机"
-                uint8_t alarm_reason = local_recv.sensor.alarm_reason;
-
-                // 跟踪 pump_cmd 与主控实际状态同步
-                // LCD/传感器本地操作会改变 pump_state，但 ESP32S3 的 pump_cmd
-                // 不会自动感知。此处检测 pump_state 变化并同步 pump_cmd，
-                // 确保网页端下一次 start/stop 命令能产生边沿让主控端检测到。
-                //
-                // ★ 冷却期：防止 pump_state → pump_cmd → SPI cmd → pump_state
-                //   的正反馈振荡。若 pump_state 因远程命令自身而改变，不加冷却
-                //   会形成"START→清报警→pump_state=1→同步cmd=1→发START→..."
-                //   的无限循环。2 秒冷却期打断此环路。
-                //
-                // ★ 报警原因过滤：仅当泵停止是用户主动操作（LCD/网页端按钮）
-                //   时才同步 pump_cmd=0。若是纯传感器报警（振动/温度/电流），
-                //   不同步 pump_cmd，避免传感器报警被误转为"远程停止"。
-                {
-                    static uint8_t   last_pump_state   = 0xFF;
-                    static TickType_t last_sync_tick    = 0;
-                    #define PUMP_SYNC_COOLDOWN_MS  2000
-
-                    if (last_pump_state == 0xFF) {
-                        /* 首次收到有效帧：仅记录初始状态，不同步 pump_cmd */
-                        last_pump_state = actual_state;
-                    } else if (actual_state != last_pump_state) {
-                        TickType_t now = xTaskGetTickCount();
-                        if ((now - last_sync_tick) * portTICK_PERIOD_MS
-                            >= PUMP_SYNC_COOLDOWN_MS) {
-                            if (actual_state == 1) {
-                                /* 泵启动 → 总是同步（不管谁启动的） */
-                                pump_cmd = 1;
-                            } else {
-                                /* 泵停止 (actual_state == 0)
-                                 * 仅当非纯传感器报警时才同步 pump_cmd：
-                                 * - 纯传感器报警 (VIB|TEMP|CUR) → 不同步
-                                 * - 用户操作 (LOCAL|REMOTE) → 同步
-                                 * - alarm_reason==0 且无用户位 → 保持窗口
-                                 *   （传感器刚恢复但主控 ALARM_MIN_HOLD_TICKS
-                                 *    未到期，不同步避免正反馈死锁） */
-                                int is_sensor_only =
-                                    (alarm_reason & 0x07) != 0   /* VIB|TEMP|CUR */
-                                    && (alarm_reason & 0x18) == 0; /* 无 LOCAL|REMOTE */
-                                if (!is_sensor_only) {
-                                    /* alarm_reason==0：传感器恢复过渡期
-                                     * （主控 ALARM_MIN_HOLD_TICKS 未到期），
-                                     * 保持 pump_cmd 不变，避免反馈死锁 */
-                                    if (alarm_reason != 0) {
-                                        pump_cmd = 0;
-                                    }
-                                }
-                            }
-                            last_sync_tick = now;
-                            ESP_LOGI(TAG, "[SPI] Pump state changed %u->%u, "
-                                     "alarm_reason=0x%02X, pump_cmd=%d",
-                                     last_pump_state, actual_state,
-                                     alarm_reason, pump_cmd);
-                            last_pump_state = actual_state;
-                        }
-                        /* 冷却期内不更新 last_pump_state：保留旧值，
-                           等冷却期过后仍能检测到变化并同步。若 pump_state
-                           在冷却期内又变回原值，说明是反馈振荡，不应同步。 */
-                    }
-                }
 
                 // 存入共享区
                 if (xSemaphoreTake(g_data_mutex, portMAX_DELAY) == pdTRUE) {
@@ -1128,14 +1085,14 @@ static void mqtt_report_task(void *pvParameters)
                 status_str = "已停止";
             }
 
-            /* ── 停机原因（区分传感器报警/本地按钮/远程控制） ── */
+            /* ── 停机原因（直接按 alarm_reason 位翻译，不再靠 pump_state 猜测） ── */
             const char *stop_reason_str = "";
             if (tx_snapshot.alarm_reason & ALARM_REASON_LOCAL) {
                 stop_reason_str = "本地按钮停止";
+            } else if (tx_snapshot.alarm_reason & ALARM_REASON_REMOTE) {
+                stop_reason_str = "远程控制停止";
             } else if (sensor_alarm != 0 && !(tx_snapshot.pump_state & 0x7F)) {
                 stop_reason_str = "传感器报警停机";
-            } else if (tx_snapshot.alarm_reason == 0 && !(tx_snapshot.pump_state & 0x7F)) {
-                stop_reason_str = "远程控制停止";
             }
 
             /* ── 传感器状态判定 ── */
