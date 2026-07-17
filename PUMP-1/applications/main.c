@@ -36,7 +36,7 @@
 /* ==================== 报警阈值宏定义 ==================== */
 #define VIB_ALARM_THRESHOLD     50000000  /* 振动加速度平方和 (x²+y²+z²)，超过触发 */
 #define TEMP_ALARM_THRESHOLD    380        /* 温度 0.1°C (默认 38.0°C)，超过触发 */
-#define CUR_ALARM_THRESHOLD     0.5       /* 电流 mA (默认 200mA=0.2A)，低于或等于触发 */
+#define CUR_ALARM_THRESHOLD     800       /* 电流 mA (默认 800mA=0.8A)，低于或等于触发 */
 
 /* 温度传感器数据过滤（防止 OneWire 时序被抢占导致的毛刺） */
 #define TEMP_MAX_DELTA          100        /* 两次采样间最大允许变化 10.0°C（0.1°C单位） */
@@ -2022,21 +2022,24 @@ static int system_hw_init(void)
           (int)g_sensor.cur_threshold,
           (long)g_sensor.temp_threshold);
 
-    /* 9. 初始化 FFT 配置默认值（与 PUMP_DIAG_CONFIG_DEFAULT 保持一致） */
-    g_sensor.fft_rpm_1x_min_hz  = 80;    /*  8.0 Hz ≈  480 RPM */
-    g_sensor.fft_rpm_1x_max_hz  = 1200;  /* 120.0 Hz ≈ 7200 RPM */
-    g_sensor.fft_config_modified = 0;
-    /* 扩展诊断参数默认值 (编码规则见 spi_sender.h) */
-    g_sensor.fft_cavitation_hf_ratio          = 300;    /* ×1000: 0.300 */
-    g_sensor.fft_misalignment_2x1x_ratio      = 70;     /* ×100:  0.70  */
-    g_sensor.fft_imbalance_2x1x_max           = 25;     /* ×100:  0.25  */
-    g_sensor.fft_bearing_freq_multiplier      = 50;     /* ×10:   5.0   */
-    g_sensor.fft_bearing_amp_ratio            = 150;    /* ×1000: 0.150 */
-    g_sensor.fft_harmonic_tolerance_hz        = 30;     /* ×10:   3.0Hz */
-    g_sensor.fft_peak_prominence_min          = 40;     /* ×10:   4.0   */
-    g_sensor.fft_total_energy_threshold       = 80000000; /* raw: 80M   */
-    g_sensor.fft_harmonic_search_half_width_hz = 200;   /* ×10:   20.0Hz */
-    g_sensor.fft_harmonic_search_min_hz        = 400;   /* ×10:   40.0Hz */
+    /* 9. 初始化 FFT 配置默认值 — 直接从 PUMP_DIAG_CONFIG_DEFAULT 派生（单一数据源），
+     * 编码倍率见 spi_sender.h。以后调整默认诊断参数只需改 fft_analysis.h 一处。 */
+    {
+        const pump_diag_config_t d = PUMP_DIAG_CONFIG_DEFAULT;
+        g_sensor.fft_rpm_1x_min_hz               = (uint16_t)(d.rpm_1x_min_hz * 10.0f + 0.5f);
+        g_sensor.fft_rpm_1x_max_hz               = (uint16_t)(d.rpm_1x_max_hz * 10.0f + 0.5f);
+        g_sensor.fft_config_modified             = 0;
+        g_sensor.fft_cavitation_hf_ratio         = (uint16_t)(d.cavitation_hf_ratio * 1000.0f + 0.5f);
+        g_sensor.fft_misalignment_2x1x_ratio     = (uint16_t)(d.misalignment_2x1x_ratio * 100.0f + 0.5f);
+        g_sensor.fft_imbalance_2x1x_max          = (uint16_t)(d.imbalance_2x1x_max * 100.0f + 0.5f);
+        g_sensor.fft_bearing_freq_multiplier     = (uint16_t)(d.bearing_freq_multiplier * 10.0f + 0.5f);
+        g_sensor.fft_bearing_amp_ratio           = (uint16_t)(d.bearing_amp_ratio * 1000.0f + 0.5f);
+        g_sensor.fft_harmonic_tolerance_hz       = (uint16_t)(d.harmonic_tolerance_hz * 10.0f + 0.5f);
+        g_sensor.fft_peak_prominence_min         = (uint16_t)(d.peak_prominence_min * 10.0f + 0.5f);
+        g_sensor.fft_total_energy_threshold      = (uint32_t)(d.total_energy_threshold + 0.5f);
+        g_sensor.fft_harmonic_search_half_width_hz = (uint16_t)(d.harmonic_search_half_width_hz * 10.0f + 0.5f);
+        g_sensor.fft_harmonic_search_min_hz        = (uint16_t)(d.harmonic_search_min_hz * 10.0f + 0.5f);
+    }
     LOG_I("FFT config defaults: rpm_1x_min=%u.%u Hz, rpm_1x_max=%u.%u Hz",
           g_sensor.fft_rpm_1x_min_hz / 10, g_sensor.fft_rpm_1x_min_hz % 10,
           g_sensor.fft_rpm_1x_max_hz / 10, g_sensor.fft_rpm_1x_max_hz % 10);
