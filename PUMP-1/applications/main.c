@@ -1291,9 +1291,12 @@ static void vib_monitor_thread_entry(void *parameter)
                             g_sensor.accel.y      = 0;
                             g_sensor.accel.z      = 0;
                             g_sensor.vib_sq_sum   = 0;
-                            /* 传感器故障时清除振动报警标志，避免报警永久卡死 */
+                            /* 传感器故障时清除振动报警电平标志，避免报警永久卡死。
+                             * 注意：不清 alarm_reason 的 VIB 位——报警活跃期间
+                             * 原因位是本次报警的记录，清掉会造成 alarm_active=1
+                             * 且 alarm_reason=0 的病态中间态（LCD 曾误显示为
+                             * "远程控制停止"）。统一由 try_clear_alarm 成功时清零。 */
                             g_sensor.vib_alarm    = 0;
-                            g_sensor.alarm_reason &= ~ALARM_REASON_VIB;
                   rt_mutex_release(&g_sensor_mutex);
 
                   mpu6050_reinit();
@@ -1383,9 +1386,10 @@ static void ina219_monitor_thread_entry(void *parameter)
 
             rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
             g_sensor.sensor_fault |= SENSOR_FAULT_INA219;
-            /* 传感器故障时清除电流报警标志，避免报警永久卡死 */
+            /* 传感器故障时清除电流报警电平标志，避免报警永久卡死。
+             * 不清 alarm_reason 的 CUR 位（同振动线程故障路径的处理）：
+             * 报警活跃期间保留原因记录，由 try_clear_alarm 成功时统一清零 */
             g_sensor.cur_alarm     = 0;
-            g_sensor.alarm_reason &= ~ALARM_REASON_CUR;
             rt_mutex_release(&g_sensor_mutex);
 
             /* 传感器故障后尝试解警（若其他传感器正常则清除全局报警） */
@@ -1513,8 +1517,8 @@ static void ina219_monitor_thread_entry(void *parameter)
                     LOG_E("INA219 read failed after I2C recovery reinit");
                     rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
                     g_sensor.sensor_fault |= SENSOR_FAULT_INA219;
+                    /* 只清电平标志，不清 alarm_reason 的 CUR 位（同其他故障路径） */
                     g_sensor.cur_alarm     = 0;
-                    g_sensor.alarm_reason &= ~ALARM_REASON_CUR;
                     rt_mutex_release(&g_sensor_mutex);
                     try_clear_alarm();
                     spi_communicate();
@@ -1542,8 +1546,8 @@ static void ina219_monitor_thread_entry(void *parameter)
                 LOG_E("INA219 reinit failed after I2C recovery");
                 rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
                 g_sensor.sensor_fault |= SENSOR_FAULT_INA219;
+                /* 只清电平标志，不清 alarm_reason 的 CUR 位（同其他故障路径） */
                 g_sensor.cur_alarm     = 0;
-                g_sensor.alarm_reason &= ~ALARM_REASON_CUR;
                 rt_mutex_release(&g_sensor_mutex);
                 try_clear_alarm();
                 spi_communicate();
@@ -1809,8 +1813,10 @@ static void temp_monitor_thread_entry(void *parameter)
             rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
             g_sensor.sensor_fault |= SENSOR_FAULT_DS18B20;
             g_sensor.temp_raw   = 0;
+            /* 只清报警电平标志，不清 alarm_reason 的 TEMP 位（同振动/电流
+             * 线程故障路径）：报警活跃期间保留原因记录，防止出现
+             * alarm_active=1 且 alarm_reason=0 的中间态被显示层误判 */
             g_sensor.temp_alarm = 0;
-            g_sensor.alarm_reason &= ~ALARM_REASON_TEMP;
             rt_mutex_release(&g_sensor_mutex);
 
             temp = last_valid_temp;  /* 保持上一次有效值用于后续判断 */

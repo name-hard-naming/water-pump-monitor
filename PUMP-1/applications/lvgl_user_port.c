@@ -900,32 +900,22 @@ static void display_refresh(void)
 
         char reason_buf[128];
         int offset = 0;
-        int has_reason = 0;  /* 跟踪是否至少有一个报警原因被添加 */
         offset += rt_snprintf(reason_buf + offset, sizeof(reason_buf) - offset, "原因");
 
         if (d.alarm_reason & ALARM_REASON_VIB) {
-            offset += rt_snprintf(reason_buf + offset, sizeof(reason_buf) - offset, "\n水泵异常振动");
-            has_reason = 1;
-        }
+            offset += rt_snprintf(reason_buf + offset, sizeof(reason_buf) - offset, "\n水泵异常振动");        }
         if (d.alarm_reason & ALARM_REASON_CUR) {
-            offset += rt_snprintf(reason_buf + offset, sizeof(reason_buf) - offset, "\n水泵空转");
-            has_reason = 1;
-        }
+            offset += rt_snprintf(reason_buf + offset, sizeof(reason_buf) - offset, "\n水泵空转");        }
         if (d.alarm_reason & ALARM_REASON_TEMP) {
-            offset += rt_snprintf(reason_buf + offset, sizeof(reason_buf) - offset, "\n水泵温度过高");
-            has_reason = 1;
-        }
+            offset += rt_snprintf(reason_buf + offset, sizeof(reason_buf) - offset, "\n水泵温度过高");        }
         if (d.alarm_reason & ALARM_REASON_LOCAL) {
-            offset += rt_snprintf(reason_buf + offset, sizeof(reason_buf) - offset, "\n本地按钮停止");
-            has_reason = 1;
-        }
+            offset += rt_snprintf(reason_buf + offset, sizeof(reason_buf) - offset, "\n本地按钮停止");        }
         if (d.alarm_reason & ALARM_REASON_REMOTE) {
             offset += rt_snprintf(reason_buf + offset, sizeof(reason_buf) - offset, "\n远程控制停止");
-            has_reason = 1;
         }
-        /* 兜底：报警活跃但 alarm_reason 为 0 且无任何报警位 */
-        if (!has_reason && d.alarm_reason == 0)
-            offset += rt_snprintf(reason_buf + offset, sizeof(reason_buf) - offset, "\n远程控制停止");
+        /* 不再兜底显示"远程控制停止"：报警活跃期间 alarm_reason 位
+         * 已保证不被清空（传感器故障路径只清电平标志），reason=0
+         * 的中间态不复存在；即使意外出现，空白也好过错误归因远程控制 */
 
         lv_label_set_text(reason_label, reason_buf);
         lv_obj_align_to(reason_label, tmp_pfx, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 2);
