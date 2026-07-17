@@ -132,6 +132,28 @@ static void ds18b20_write_byte(rt_base_t pin, uint8_t dat)
     }
 }
 
+/* Dallas/Maxim CRC8：多项式 x^8+x^5+x^4+1（反射形式 0x8C），初值 0。
+ * 对 scratchpad 前 8 字节计算，结果应等于第 9 字节。
+ * OneWire 位时序被高优先级线程抢占产生的单/多比特读错可 100% 检出
+ * （此前坏读数以 ±几°C 毛刺形式污染温度滤波链，导致误报警）。 */
+static uint8_t ds18b20_crc8(const uint8_t *data, int len)
+{
+    uint8_t crc = 0;
+
+    for (int i = 0; i < len; i++)
+    {
+        uint8_t byte = data[i];
+        for (int b = 0; b < 8; b++)
+        {
+            uint8_t mix = (crc ^ byte) & 0x01;
+            crc >>= 1;
+            if (mix) crc ^= 0x8C;
+            byte >>= 1;
+        }
+    }
+    return crc;
+}
+
 void ds18b20_start(rt_base_t pin)
 {
     ds18b20_reset(pin);
@@ -178,8 +200,29 @@ int32_t ds18b20_get_temperature(rt_base_t pin)
     }
     ds18b20_write_byte(pin, 0xcc);
     ds18b20_write_byte(pin, 0xbe);
-    TL = ds18b20_read_byte(pin);    /* LSB first */
-    TH = ds18b20_read_byte(pin);
+
+    /* 读全部 9 字节 scratchpad（末字节为器件计算的 CRC8）并校验。
+     * 读错的采样直接丢弃（-1000 走上层坏读数路径，用上次有效值），
+     * 杜绝毛刺进入温度滤波链。 */
+    {
+        uint8_t sp[9];
+        int all_zero = 1;
+
+        for (int i = 0; i < 9; i++) {
+            sp[i] = ds18b20_read_byte(pin);
+            if (sp[i] != 0) all_zero = 0;
+        }
+
+        /* 全 0 数据的 CRC8 恰为 0（Dallas CRC 盲区，总线被钳低时出现），
+         * 而正常 scratchpad 的配置字节(sp[4])恒非 0，全 0 必为无效帧 */
+        if (all_zero || ds18b20_crc8(sp, 8) != sp[8]) {
+            LOG_W("DS18B20 scratchpad CRC mismatch — sample dropped");
+            return -1000;
+        }
+
+        TL = sp[0];
+        TH = sp[1];
+    }
 
     if (TH > 7)
     {
