@@ -739,6 +739,29 @@
             harmonic_search_half_width_hz: 200, harmonic_search_min_hz: 400
         };
 
+        /* ── 设置面板输入框实时同步 ──
+         * MQTT 新状态到达时同步输入框值；用户正在编辑(focus)或已改过未提交(dirty)的不覆盖 */
+        const THR_INPUT_IDS = ['thrVib', 'thrCur', 'thrTemp'];
+        const FFT_INPUT_IDS = ['fftRpmMin', 'fftRpmMax', 'diagCav', 'diagMis', 'diagImb', 'diagTE',
+                               'diagBmul', 'diagBamp', 'diagHtol', 'diagPpro', 'diagHhalf', 'diagHmin'];
+
+        function syncInput(id, val) {
+            const el = document.getElementById(id);
+            if (el && document.activeElement !== el && !el.dataset.dirty) el.value = val;
+        }
+        function armDirtyTracking(ids) {
+            ids.forEach(id => {
+                const el = document.getElementById(id);
+                if (el) el.addEventListener('input', () => { el.dataset.dirty = '1'; });
+            });
+        }
+        function clearDirty(ids) {
+            ids.forEach(id => {
+                const el = document.getElementById(id);
+                if (el) delete el.dataset.dirty;
+            });
+        }
+
         /* WiFi 配置结果反馈 */
         let lastWifiResult = 0;         /* 最近一次 WiFi 配置结果码: 0=无, 0x10=成功, 0x11=失败, 0x12=格式错误 */
         let lastWifiResultTime = 0;     /* 结果时间戳 (秒) */
@@ -969,6 +992,12 @@
                 var el; el = document.getElementById('thrVibCur'); if (el) el.textContent = data.vib_threshold;
                 el = document.getElementById('thrCurCur'); if (el) el.textContent = ((data.cur_threshold ?? 200) / 1000).toFixed(3);
                 el = document.getElementById('thrTempCur'); if (el) el.textContent = ((data.temp_threshold ?? 270) / 10).toFixed(1);
+                /* 面板打开时同步输入框（未编辑的才覆盖） */
+                if (currentSheet === 'threshold') {
+                    syncInput('thrVib', data.vib_threshold);
+                    syncInput('thrCur', ((data.cur_threshold ?? 200) / 1000).toFixed(3));
+                    syncInput('thrTemp', ((data.temp_threshold ?? 270) / 10).toFixed(1));
+                }
             }
 
             if (data.rpm_1x_min_hz !== undefined) {
@@ -980,6 +1009,10 @@
                 e2 = document.getElementById('fftRpmMaxCur'); if (e2) e2.textContent = rpmMaxHz;
                 e2 = document.getElementById('fftRpmMinRPM'); if (e2) e2.textContent = Math.round(rpmMinHz * 60);
                 e2 = document.getElementById('fftRpmMaxRPM'); if (e2) e2.textContent = Math.round(rpmMaxHz * 60);
+                if (currentSheet === 'fft') {
+                    syncInput('fftRpmMin', rpmMinHz);
+                    syncInput('fftRpmMax', rpmMaxHz);
+                }
             }
             /* 扩展诊断配置参数（undefined 表示主控端尚未上报，逐字段回退默认值） */
             /* ponytail: ?? 代替 || — 0 是合法参数值，不应被默认值覆盖 */
@@ -994,6 +1027,20 @@
                 currentDiagConfig.total_energy_threshold = data.total_energy_threshold ?? 80000000;
                 currentDiagConfig.harmonic_search_half_width_hz = data.harmonic_search_half_width_hz ?? 200;
                 currentDiagConfig.harmonic_search_min_hz = data.harmonic_search_min_hz ?? 400;
+                /* FFT 面板打开时同步输入框（换算公式与 openFFTSheet 一致） */
+                if (currentSheet === 'fft') {
+                    const dc = currentDiagConfig;
+                    syncInput('diagCav', (dc.cavitation_hf_ratio / 1000).toFixed(3));
+                    syncInput('diagMis', (dc.misalignment_2x1x_ratio / 100).toFixed(2));
+                    syncInput('diagImb', (dc.imbalance_2x1x_max / 100).toFixed(2));
+                    syncInput('diagTE', dc.total_energy_threshold);
+                    syncInput('diagBmul', (dc.bearing_freq_multiplier / 10).toFixed(1));
+                    syncInput('diagBamp', (dc.bearing_amp_ratio / 1000).toFixed(3));
+                    syncInput('diagHtol', (dc.harmonic_tolerance_hz / 10).toFixed(1));
+                    syncInput('diagPpro', (dc.peak_prominence_min / 10).toFixed(1));
+                    syncInput('diagHhalf', (dc.harmonic_search_half_width_hz / 10).toFixed(1));
+                    syncInput('diagHmin', (dc.harmonic_search_min_hz / 10).toFixed(1));
+                }
             }
 
             /* ── WiFi 配置结果反馈 ── */
@@ -1228,6 +1275,7 @@
                     <span class="hint">当前: <b id="thrTempCur">${(currentThresholds.temp_dc / 10).toFixed(1)}</b> °C</span>
                 </div>
             `;
+            armDirtyTracking(THR_INPUT_IDS);
             submitBtn.style.display = 'block';
             submitBtn.textContent = '应用阈值';
             submitBtn.onclick = submitThreshold;
@@ -1321,6 +1369,7 @@
                     <span class="hint">2X搜索频率下限保护，默认 40.0 Hz</span>
                 </div>
             `;
+            armDirtyTracking(FFT_INPUT_IDS);
             submitBtn.style.display = 'block';
             submitBtn.textContent = '应用全部配置';
             submitBtn.onclick = submitFFTConfig;
@@ -1390,7 +1439,7 @@
 
             mqttClient.publish(THRESHOLD_TOPIC, payload, { qos: 1 }, (err) => {
                 if (err) { statusEl.textContent = '❌ 发送失败: ' + err.message; statusEl.style.color = '#ef4444'; }
-                else { statusEl.textContent = '✅ 阈值已发送'; statusEl.style.color = '#10b981'; }
+                else { statusEl.textContent = '✅ 阈值已发送'; statusEl.style.color = '#10b981'; clearDirty(THR_INPUT_IDS); }
             });
         }
 
@@ -1470,7 +1519,7 @@
 
             mqttClient.publish(THRESHOLD_TOPIC, payload, { qos: 1 }, (err) => {
                 if (err) { statusEl.textContent = '❌ 发送失败: ' + err.message; statusEl.style.color = '#ef4444'; }
-                else { statusEl.textContent = '✅ 全部诊断配置已发送'; statusEl.style.color = '#10b981'; }
+                else { statusEl.textContent = '✅ 全部诊断配置已发送'; statusEl.style.color = '#10b981'; clearDirty(FFT_INPUT_IDS); }
             });
         }
 
