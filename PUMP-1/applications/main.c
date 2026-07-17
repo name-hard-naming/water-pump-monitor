@@ -35,12 +35,13 @@
 
 /* ==================== 报警阈值宏定义 ==================== */
 #define VIB_ALARM_THRESHOLD     50000000  /* 振动加速度平方和 (x²+y²+z²)，超过触发 */
-#define TEMP_ALARM_THRESHOLD    380        /* 温度 0.1°C (默认 38.0°C)，超过触发 */
+#define TEMP_ALARM_THRESHOLD    260        /* 温度 0.1°C (默认 38.0°C)，超过触发 */
 #define CUR_ALARM_THRESHOLD     800       /* 电流 mA (默认 800mA=0.8A)，低于或等于触发 */
 
 /* 温度传感器数据过滤（防止 OneWire 时序被抢占导致的毛刺） */
 #define TEMP_MAX_DELTA          100        /* 两次采样间最大允许变化 10.0°C（0.1°C单位） */
 #define TEMP_SUSPICIOUS_MAX     3          /* 连续N次"可疑"大跳变后接受为真实变化 */
+#define TEMP_FAIL_CONFIRM       5          /* 连续N次读取失败才判定传感器真故障 */
 
 /* ── SPI 阈值帧范围校验（链路无 CRC，坏帧可能携带垃圾阈值） ──
  * 越界则整帧丢弃：曾出现 temp_threshold 被坏帧写小 → 凭空温度报警 */
@@ -1793,6 +1794,7 @@ static void temp_monitor_thread_entry(void *parameter)
     int32_t last_valid_temp = 250;  /* 初始默认 25.0°C */
     int32_t temp;
     int suspicious_count = 0;       /* 二级过滤：变化率异常连续计数 */
+    int temp_fail_count = 0;        /* 连续读取失败计数（≥TEMP_FAIL_CONFIRM 才判真故障） */
 
     /* 三级消抖：防止毛刺触发/过早解除报警 */
     int temp_high_count = 0;        /* 连续超标计数（≥2 才触发） */
@@ -1808,33 +1810,33 @@ static void temp_monitor_thread_entry(void *parameter)
          * DS18B20 上电默认值为 85.0°C (0x0550)，在转换未完成或
          * OneWire 时序被破坏时可能返回此值，必须过滤。 */
         if (temp < -550 || temp > 1250 || temp == 850) {
-            LOG_W("DS18B20 bad reading: %d.%d C — reinitializing",
-                  temp / 10, (temp < 0 ? -temp : temp) % 10);
+            temp_fail_count++;
+            LOG_W("DS18B20 bad reading: %d.%d C (fail %d/%d) — reinitializing",
+                  temp / 10, (temp < 0 ? -temp : temp) % 10,
+                  temp_fail_count, TEMP_FAIL_CONFIRM);
 
             /* 每次失败立即重新初始化（OneWire 自带总线复位） */
             ds18b20_reinit();
 
-            /* 只设故障标志，不清 temp_alarm、不调 try_clear_alarm()：
-             * 温度报警活跃期间的偶发读错（OneWire 被高优先级线程抢占）
-             * 曾走"清标志→解警→下轮重触发"路径，造成继电器/LED/蜂鸣器
-             * 同步瞬断（≤1s 咔哒）。故障期间报警保持是安全方向，
-             * 解警只走温度确认恢复（≥2 次正常）或用户按"开启"。 */
-            rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
-            g_sensor.sensor_fault |= SENSOR_FAULT_DS18B20;
-            g_sensor.temp_raw   = 0;
-            rt_mutex_release(&g_sensor_mutex);
+            /* 连续失败 ≥ TEMP_FAIL_CONFIRM 才判真故障（偶发读错不报故障） */
+            if (temp_fail_count >= TEMP_FAIL_CONFIRM) {
+                /* 只设故障标志，不清 temp_alarm、不调 try_clear_alarm()：
+                 * 温度报警活跃期间的偶发读错（OneWire 被高优先级线程抢占）
+                 * 曾走"清标志→解警→下轮重触发"路径，造成继电器/LED/蜂鸣器
+                 * 同步瞬断（≤1s 咔哒）。故障期间报警保持是安全方向，
+                 * 解警只走温度确认恢复（≥2 次正常）或用户按"开启"。 */
+                rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
+                g_sensor.sensor_fault |= SENSOR_FAULT_DS18B20;
+                g_sensor.temp_raw   = 0;
+                rt_mutex_release(&g_sensor_mutex);
+            }
 
             temp = last_valid_temp;  /* 保持上一次有效值用于后续判断 */
-// [已废弃] 以下旧逻辑：故障时跳过后续处理直接 continue
-//            当前改为 temp = last_valid_temp 保留上次有效值继续执行
-//            spi_communicate();
-//            lcd_display_update();
-//            rt_thread_mdelay(TEMP_SAMPLE_PERIOD_MS);
-//
-//               continue;   // 跳过后面的串口打印和三级消抖
         }
         /* ── 读成功 → 清除故障标志，二级过滤 ── */
         else {
+            temp_fail_count = 0;
+
             rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
             g_sensor.sensor_fault &= ~SENSOR_FAULT_DS18B20;
             rt_mutex_release(&g_sensor_mutex);
