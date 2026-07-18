@@ -213,8 +213,11 @@ static void trigger_alarm(void)
  * 通用报警解除判定。
  *
  * 任何传感器线程在其自身报警恢复后调用此函数。
- * 检查所有传感器报警标志 + 用户停止标志，
- * 全部清除且无用户停止时才解除全局报警。
+ * 检查所有传感器报警标志 + 用户停止标志：
+ *   无用户停止 → 全部清除时解除全局报警（关蜂鸣器+灭灯+合继电器）。
+ *   用户停止中 → 全部清除时只做部分解警：清传感器原因位+关蜂鸣器，
+ *   泵是用户停的，alarm_active/LED/继电器断开保持不变，
+ *   LOCAL/REMOTE 原因位保留供网页端显示停机原因。
  *
  * 采用"原子检查+清除"策略防止竞态：
  *   在互斥锁内一次性完成检查与清除，避免 TOCTOU 窗口。
@@ -223,16 +226,28 @@ static void trigger_alarm(void)
  */
 static void try_clear_alarm(void)
 {
-    int should_clear = 0;
+    int should_clear  = 0;
+    int partial_clear = 0;   /* 用户停机期间传感器全部恢复：只清原因位+关蜂鸣器 */
 
     /* 原子检查 + 清除（互斥锁内一步完成，消除 TOCTOU 窗口） */
     rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
-    if (g_sensor.alarm_active && !g_sensor.user_stop_request &&
+    if (g_sensor.alarm_active &&
         !g_sensor.vib_alarm && !g_sensor.temp_alarm && !g_sensor.cur_alarm) {
 
+        if (g_sensor.user_stop_request) {
+            /* 用户主动停机期间传感器恢复：部分解警。
+             * 不受 ALARM_MIN_HOLD_TICKS 限制——不动继电器，
+             * 不存在"解警→重启→空转误判"振荡。守卫防止
+             * 振动线程 200ms 周期重试路径重复打印/重复关蜂鸣器。 */
+            uint8_t sensor_bits = ALARM_REASON_VIB | ALARM_REASON_TEMP | ALARM_REASON_CUR;
+            if (g_sensor.alarm_reason & sensor_bits) {
+                g_sensor.alarm_reason &= ~sensor_bits;
+                partial_clear = 1;
+            }
+        }
         /* 强制报警区：触发后至少保持 ALARM_MIN_HOLD_TICKS（3s），
            防止"停泵→振动消失→立即解警→重启→空转误判"的恶性循环 */
-        if (rt_tick_get() - g_sensor.alarm_trigger_tick >= ALARM_MIN_HOLD_TICKS) {
+        else if (rt_tick_get() - g_sensor.alarm_trigger_tick >= ALARM_MIN_HOLD_TICKS) {
             g_sensor.alarm_active     = 0;
             g_sensor.alarm_reason     = 0;
             g_sensor.sensor_fault     = 0;
@@ -243,6 +258,12 @@ static void try_clear_alarm(void)
         }
     }
     rt_mutex_release(&g_sensor_mutex);
+
+    if (partial_clear) {
+        rt_kprintf("[ALARM] Sensors recovered during user stop — buzzer off, pump stays stopped\n");
+        buzzer_stop();   /* 只关蜂鸣器；LED 亮、继电器断开保持（alarm_stop 会开泵，禁用） */
+        return;
+    }
 
     if (should_clear) {
         rt_kprintf("[ALARM] All sensors normal — clearing alarm\n");
