@@ -709,7 +709,7 @@ static void create_tab_fft(void)
     lv_label_set_text(g_fft_diag_colon, ":");
     lv_obj_set_style_text_font(g_fft_diag_colon, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(g_fft_diag_colon, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_align(g_fft_diag_colon, LV_ALIGN_TOP_RIGHT, -37, 210);
+    lv_obj_align(g_fft_diag_colon, LV_ALIGN_TOP_RIGHT, -53, 210);
 
     g_fft_diag_prefix = lv_label_create(p);
     lv_label_set_text(g_fft_diag_prefix, "诊断");
@@ -816,11 +816,11 @@ static void display_refresh(void)
 
         /* 诊断信息 — 分别更新中/英文标签 */
         {
-            const char *fault_names[] = {"正常", "不平衡", "不对中", "汽蚀", "", "轴承故障"};
-            const char *fn = (d.fft_last_fault <= 5) ? fault_names[d.fft_last_fault] : "?";
+            const char *fault_names[] = {"正常", "不平衡", "不对中", "汽蚀", "", "轴承故障", "不可判断"};
+            const char *fn = (d.fft_last_fault <= 6) ? fault_names[d.fft_last_fault] : "未知";
             char buf[16];
             if (g_fft_rpm_val) {
-                if (d.fft_last_rpm > 0.1f) {
+                if (d.fft_last_rpm > 0.1f && d.fft_last_fault != 6) {
                     int rpm_int = (int)(d.fft_last_rpm + 0.5f);
                     rt_snprintf(buf, sizeof(buf), "%d RPM", rpm_int);
                 } else
@@ -979,10 +979,20 @@ static void display_refresh(void)
             lv_obj_clear_flag(title_label, LV_OBJ_FLAG_HIDDEN);
 
             /* FFT 预警 */
-            if (d.fault_type != 0) {
-                const char *fault_names[] = {"正常", "不平衡", "不对中", "汽蚀", "", "轴承故障"};
-                const char *fault_str = (d.fault_type <= 5) ? fault_names[d.fault_type] : "未知";
+            if (d.fault_type == 6) {   /* PUMP_FAULT_UNAVAILABLE */
+                /* 无法判断 — 中文"不可判断"，琥珀色，灰色背景 */
+                lv_label_set_text(warn_fault, "不可判断");
+                lv_obj_set_style_text_color(warn_fault, lv_color_hex(0xF59E0B), 0);
+                lv_obj_clear_flag(warn_fft, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_add_flag(warn_pfx, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_clear_flag(warn_fault, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_set_style_bg_color(g_tab_status, lv_color_hex(0x2A2A2A), LV_PART_MAIN);
+            } else if (d.fault_type != 0) {
+                const char *fault_names[] = {"正常", "不平衡", "不对中", "汽蚀", "", "轴承故障", "unavailable"};
+                const char *fault_str = (d.fault_type <= 6) ? fault_names[d.fault_type] : "未知";
                 lv_label_set_text(warn_fault, fault_str);
+                /* 恢复到中文字体（可能被 UNAVAILABLE 切换过） */
+                lv_obj_set_style_text_font(warn_fault, &my_font_chinese_16, 0);
                 lv_obj_clear_flag(warn_fft, LV_OBJ_FLAG_HIDDEN);
                 lv_obj_clear_flag(warn_pfx, LV_OBJ_FLAG_HIDDEN);
                 lv_obj_clear_flag(warn_fault, LV_OBJ_FLAG_HIDDEN);

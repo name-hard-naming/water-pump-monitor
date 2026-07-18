@@ -1053,7 +1053,7 @@ static void mqtt_report_task(void *pvParameters)
         if (need_to_send) {
             /* FFT fault type name lookup */
             const char *fault_names[] = {
-                "normal", "imbalance", "misalignment", "cavitation", "", "bearing"
+                "normal", "imbalance", "misalignment", "cavitation", "", "bearing", "unavailable"
             };
 
             ESP_LOGI(TAG, "[SPI Log] X:%d Y:%d Z:%d SQ:%lu Temp:%d Cur:%dmA V:%umV P:%umW "
@@ -1065,7 +1065,7 @@ static void mqtt_report_task(void *pvParameters)
                      tx_snapshot.voltage_mv, tx_snapshot.power_mw,
                      tx_snapshot.alarm_reason, tx_snapshot.sensor_fault,
                      tx_snapshot.pump_state,
-                     (tx_snapshot.fault_type <= 5)
+                     (tx_snapshot.fault_type <= 6)
                         ? fault_names[tx_snapshot.fault_type] : "unknown",
                      (unsigned long)tx_snapshot.runtime_seconds,
                      tx_snapshot.alarm_cnt_vib, tx_snapshot.alarm_cnt_temp);
@@ -1113,7 +1113,7 @@ static void mqtt_report_task(void *pvParameters)
             }
 
             /* Build fault_str for JSON */
-            const char *fault_str = (tx_snapshot.fault_type <= 5)
+            const char *fault_str = (tx_snapshot.fault_type <= 6)
                                     ? fault_names[tx_snapshot.fault_type]
                                     : "unknown";
 

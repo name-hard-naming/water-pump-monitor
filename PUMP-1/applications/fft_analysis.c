@@ -164,7 +164,7 @@ static pump_fault_type_t classify_fault(const float32_t *mag, uint32_t bins)
     float rpm_min = g_diag_config.rpm_1x_min_hz;
     float rpm_max = g_diag_config.rpm_1x_max_hz;
     int peak1_bin = find_peak_bin(mag, bins, rpm_min, rpm_max, &peak1_amp);
-    if (peak1_bin < 0) return PUMP_FAULT_NONE;
+    if (peak1_bin < 0) return PUMP_FAULT_UNAVAILABLE;
 
     float peak1_freq = peak1_bin * FREQ_RESOLUTION;
     float tol = g_diag_config.harmonic_tolerance_hz;
@@ -177,7 +177,7 @@ static pump_fault_type_t classify_fault(const float32_t *mag, uint32_t bins)
 
         float prominence = peak1_amp / (avg_mag + 0.001f);
         if (prominence < g_diag_config.peak_prominence_min) {
-            return PUMP_FAULT_NONE;
+            return PUMP_FAULT_UNAVAILABLE;
         }
     }
 
@@ -239,8 +239,8 @@ static pump_fault_type_t classify_fault(const float32_t *mag, uint32_t bins)
 
     /* 1. 静止/低能量底噪拒识 */
     if (total_energy < g_diag_config.total_energy_threshold) {
-        LOG_I("[FFT] Total energy %.2f too low (Noise), treating as normal.", (double)total_energy);
-        return PUMP_FAULT_NONE;
+        LOG_I("[FFT] Total energy %.2f too low (Noise), treating as unavailable.", (double)total_energy);
+        return PUMP_FAULT_UNAVAILABLE;
     }
 
     /* 2. 不对中：2X 显著高于 1X */
@@ -387,6 +387,7 @@ const char *fft_fault_name(pump_fault_type_t fault)
         case PUMP_FAULT_MISALIGNMENT: return "不对中";
         case PUMP_FAULT_CAVITATION:   return "汽蚀";
         case PUMP_FAULT_BEARING:      return "轴承故障";
+        case PUMP_FAULT_UNAVAILABLE: return "unavailable";
         default:                      return "未知";
     }
 }

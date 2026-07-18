@@ -1229,7 +1229,8 @@ static void vib_monitor_thread_entry(void *parameter)
                     }
 
                     /* 连续 >= 10 次 → 激活/更新建议 */
-                    if (fault != PUMP_FAULT_NONE && g_sensor.fault_streak_count >= FAULT_STREAK_THRESHOLD) {
+                    if (fault != PUMP_FAULT_NONE && fault != PUMP_FAULT_UNAVAILABLE
+                        && g_sensor.fault_streak_count >= FAULT_STREAK_THRESHOLD) {
                         g_sensor.suggestion_fault     = (uint8_t)fault;
                         g_sensor.suggestion_clear_cnt = 0;
                     }

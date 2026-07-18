@@ -25,6 +25,7 @@ typedef enum {
     PUMP_FAULT_CAVITATION   = 3,   /* 汽蚀 */
     PUMP_FAULT_DRY_RUN      = 4,   /* [已废弃] 空转检测已由INA219电流线程独立完成 */
     PUMP_FAULT_BEARING      = 5,   /* 轴承故障 */
+    PUMP_FAULT_UNAVAILABLE  = 6,   /* 无法判断（信号质量不足以诊断） */
 } pump_fault_type_t;
 
 /* ==================== 水泵诊断配置 ==================== */

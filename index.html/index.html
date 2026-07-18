@@ -781,7 +781,7 @@
 
         const FAULT_NAMES = {
             0: '正常', 1: '转子不平衡', 2: '轴不对中',
-            3: '汽蚀', 4: '', 5: '轴承故障'
+            3: '汽蚀', 4: '', 5: '轴承故障', 6: '无法判断'
         };
 
         let espOnline = false;
@@ -1089,14 +1089,14 @@
                 fftChart.setOption({ series: [{ data: spectrum }] });
             }
             /* RPM 显示 */
-            let fftRpm = data.fft_last_rpm ?? 0;
-            document.getElementById('fftRpmDisplay').textContent = fftRpm > 0 ? ('RPM: ' + fftRpm) : 'RPM: --';
-            /* FFT 诊断 */
             let fType = data.fault_type ?? 0;
-            let fName = FAULT_NAMES[fType] || '正常';
+            let fftRpm = data.fft_last_rpm ?? 0;
+            document.getElementById('fftRpmDisplay').textContent = (fftRpm > 0 && fType !== 6) ? ('RPM: ' + fftRpm) : 'RPM: --';
+            /* FFT 诊断 */
+            let fName = FAULT_NAMES[fType] || '未知';
             let diagEl = document.getElementById('fftDiagDisplay');
             diagEl.textContent = '诊断: ' + fName;
-            diagEl.style.color = (fType > 0) ? '#ef4444' : '#10b981';
+            diagEl.style.color = (fType === 6) ? '#f59e0b' : (fType > 0) ? '#ef4444' : '#10b981';
 
             /* ── 停机原因 ── */
             let alarmR = data.alarm_reason ?? 0;
@@ -1166,7 +1166,7 @@
             fName = FAULT_NAMES[faultType] || '未知';
             let fEl = document.getElementById('faultNameDisplay');
             fEl.textContent = fName;
-            fEl.style.color = (faultType > 0) ? '#ef4444' : '#10b981';
+            fEl.style.color = (faultType === 6) ? '#f59e0b' : (faultType > 0) ? '#ef4444' : '#10b981';
 
             const now = new Date().toLocaleTimeString();
             document.getElementById('lastUpdate').textContent = now;
