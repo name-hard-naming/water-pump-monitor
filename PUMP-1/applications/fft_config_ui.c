@@ -419,7 +419,7 @@ void fft_config_ui_create(lv_obj_t *parent)
     }
     g_ta_bearing_mul = create_input_row(g_panel[2], "轴承倍数", "e.g. 5.0", 24);
     g_ta_bearing_amp = create_input_row(g_panel[2], "轴承幅比", "e.g. 0.150", 79);
-    g_ta_harmonic_tol = create_input_row(g_panel[2], "谐波容差", "e.g. 3.0", 134);
+    g_ta_harmonic_tol = create_input_row(g_panel[2], "谐波半宽", "e.g. 3.0", 134);
 
     /* ── 页4/4: 峰值与高级参数 ── */
     g_panel[3] = create_page_panel(g_page);

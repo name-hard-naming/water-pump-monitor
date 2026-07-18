@@ -1347,9 +1347,9 @@
                     <span class="hint">轴承峰>1X峰×此比例时触发，默认 0.150</span>
                 </div>
                 <div class="field">
-                    <label>谐波容差 (Hz)</label>
+                    <label>谐波半宽 (Hz)</label>
                     <input type="number" id="diagHtol" placeholder="3.0" min="0.5" max="20.0" step="0.1" value="${(d.harmonic_tolerance_hz/10).toFixed(1)}">
-                    <span class="hint">谐波匹配频率容差，默认 3.0 Hz</span>
+                    <span class="hint">1X/2X谐波频带半宽 + 3X搜索窗口，默认 3.0 Hz</span>
                 </div>
                 <div class="field">
                     <label>峰值显著性 (×均值)</label>
@@ -1493,7 +1493,7 @@
             if (isNaN(bampRaw) || bampRaw < 0.05 || bampRaw > 1.00) {
                 statusEl.textContent = '⚠️ 轴承幅比范围: 0.050 ~ 1.000'; statusEl.style.color = '#f59e0b'; return; }
             if (isNaN(htolRaw) || htolRaw < 0.5 || htolRaw > 20.0) {
-                statusEl.textContent = '⚠️ 谐波容差范围: 0.5 ~ 20.0 Hz'; statusEl.style.color = '#f59e0b'; return; }
+                statusEl.textContent = '⚠️ 谐波半宽范围: 0.5 ~ 20.0 Hz'; statusEl.style.color = '#f59e0b'; return; }
             if (isNaN(pproRaw) || pproRaw < 1.0 || pproRaw > 20.0) {
                 statusEl.textContent = '⚠️ 峰值显著性范围: 1.0 ~ 20.0'; statusEl.style.color = '#f59e0b'; return; }
             if (isNaN(hhalfRaw) || hhalfRaw < 2.0 || hhalfRaw > 60.0) {

@@ -139,7 +139,7 @@ typedef struct __attribute__((packed))
     uint16_t imbalance_2x1x_max;        /* 不平衡上限 (×100)        — 偏移 10 */
     uint16_t bearing_freq_multiplier;   /* 轴承频率倍数 (×10)       — 偏移 12 */
     uint16_t bearing_amp_ratio;         /* 轴承幅度比 (×1000)       — 偏移 14 */
-    uint16_t harmonic_tolerance_hz;     /* 谐波容差 (×10 Hz)        — 偏移 16 */
+    uint16_t harmonic_tolerance_hz;     /* 谐波半宽 (×10 Hz)        — 偏移 16 */
     uint16_t peak_prominence_min;       /* 峰值显著性 (×10)         — 偏移 18 */
     uint32_t total_energy_threshold;    /* 总能量底噪 (raw float)   — 偏移 20 */
     uint16_t harmonic_search_half_width_hz; /* 2X搜索半宽 (×10 Hz) — 偏移 24 */

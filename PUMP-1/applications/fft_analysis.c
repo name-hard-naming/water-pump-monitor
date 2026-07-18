@@ -20,9 +20,6 @@ static pump_diag_config_t g_diag_config;
 #define FFT_BUF_SIZE (FFT_SIZE * 2)
 #define MAG_BUF_SIZE (FFT_SIZE / 2)
 
-/* 谐波频带半宽：用于能量计算中界定1X和2X谐波频带范围 */
-#define HARMONIC_BAND_HALF_WIDTH_HZ  3.0f
-
 /* 指数移动平均平滑系数：0=完全不变（冻结），1=不平滑（瞬时响应）
  * 0.25 意味着新帧贡献 25%，历史 EMA 保留 75%，约 4 帧 (~5s) 达到稳态
  * ponytail: 若需更快响应可调到 0.4-0.5 */
@@ -208,10 +205,10 @@ static pump_fault_type_t classify_fault(const float32_t *mag, uint32_t bins)
     float32_t harmonic_energy = 0.0f;
     {
         float res = FREQ_RESOLUTION;
-        float band1_low  = peak1_freq - HARMONIC_BAND_HALF_WIDTH_HZ;
-        float band1_high = peak1_freq + HARMONIC_BAND_HALF_WIDTH_HZ;
-        float band2_low  = peak2_freq - HARMONIC_BAND_HALF_WIDTH_HZ;
-        float band2_high = peak2_freq + HARMONIC_BAND_HALF_WIDTH_HZ;
+        float band1_low  = peak1_freq - g_diag_config.harmonic_tolerance_hz;
+        float band1_high = peak1_freq + g_diag_config.harmonic_tolerance_hz;
+        float band2_low  = peak2_freq - g_diag_config.harmonic_tolerance_hz;
+        float band2_high = peak2_freq + g_diag_config.harmonic_tolerance_hz;
         for (uint32_t i = 1; i < bins; i++) {
             float freq = i * res;
             if ((freq >= band1_low && freq <= band1_high) ||

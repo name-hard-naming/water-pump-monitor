@@ -43,7 +43,7 @@ typedef struct {
     float    bearing_freq_multiplier; /* 轴承搜索起始 = 1X × N（默认 4.0） */
     float    bearing_amp_ratio;       /* 轴承峰 > 1X峰 × 此比例（默认 0.2） */
 
-    float    harmonic_tolerance_hz;   /* 谐波匹配容差 Hz */
+    float    harmonic_tolerance_hz;   /* 谐波半宽 Hz（1X/2X频带半宽 + 3X搜索） */
 
     float    peak_prominence_min;     /* 1X 峰必须 > 频谱均值 × N */
 

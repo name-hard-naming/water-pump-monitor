@@ -154,7 +154,7 @@ static struct
     uint16_t fft_imbalance_2x1x_max;         /* 不平衡2X/1X上限 (×100) */
     uint16_t fft_bearing_freq_multiplier;    /* 轴承频率倍数 (×10) */
     uint16_t fft_bearing_amp_ratio;          /* 轴承幅度比 (×1000) */
-    uint16_t fft_harmonic_tolerance_hz;      /* 谐波容差 (×10 Hz) */
+    uint16_t fft_harmonic_tolerance_hz;      /* 谐波半宽 (×10 Hz) */
     uint16_t fft_peak_prominence_min;        /* 峰值显著性 (×10) */
     uint32_t fft_total_energy_threshold;     /* 总能量底噪 (raw float) */
     uint16_t fft_harmonic_search_half_width_hz; /* 2X搜索半宽 (×10 Hz) */
