@@ -339,7 +339,7 @@ void lcd_request_stop(void)
     if (should_start) {
         /* 用户主动停止：只开灯+断继电器，不响蜂鸣器 */
         rt_pin_write(ALARM_LED_PIN, PIN_LOW);    /* 低电平点亮 */
-        rt_pin_write(ALARM_RELAY_PIN, PIN_HIGH); /* 高电平断开 */
+        rt_pin_write(ALARM_RELAY_PIN, RELAY_PUMP_OFF); /* 断开泵电源 */
     }
     rt_kprintf("[ALARM] LCD button: STOP pump (local)\n");
 }
@@ -711,7 +711,7 @@ static void spi_communicate(void)
                                g_sensor.alarm_reason);
                     /* 用户远程停止：只开灯+断继电器，不响蜂鸣器 */
                     rt_pin_write(ALARM_LED_PIN, PIN_LOW);    /* 低电平点亮 */
-                    rt_pin_write(ALARM_RELAY_PIN, PIN_HIGH); /* 高电平断开 */
+                    rt_pin_write(ALARM_RELAY_PIN, RELAY_PUMP_OFF); /* 断开泵电源 */
                 }
             }
         }
