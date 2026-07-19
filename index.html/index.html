@@ -544,7 +544,10 @@
         <!-- ── FFT 实时频谱 ── -->
         <div class="card" style="margin-bottom:10px;">
             <div class="card-header"><i class="fas fa-chart-bar"></i> FFT 实时频谱 <span style="font-weight:400;font-size:0.7rem;margin-left:auto;" id="fftRpmDisplay">RPM: --</span></div>
-            <canvas id="fftCanvas" style="width:100%;height:220px;"></canvas>
+            <div style="position:relative;">
+                <canvas id="fftCanvas" style="width:100%;height:220px;"></canvas>
+                <div id="fftTooltip" style="display:none;position:absolute;pointer-events:none;background:rgba(11,18,32,0.95);border:1px solid rgba(255,255,255,0.12);border-radius:8px;padding:6px 10px;font-size:0.75rem;color:var(--text-primary);white-space:nowrap;z-index:10;box-shadow:0 4px 12px rgba(0,0,0,0.5);"></div>
+            </div>
             <div style="text-align:center;margin-top:4px;font-size:0.75rem;color:var(--amber);" id="fftDiagDisplay">诊断: --</div>
         </div>
 
@@ -932,9 +935,12 @@
         }
 
         /* ── Canvas 2D FFT 频谱图（同步原子刷新，等价于 LVGL lv_chart_refresh） ── */
+        let fftSpectrumCache = [];                  /* 缓存最新频谱数据供 tooltip 查询 */
         function drawFFTSpectrum(spectrum) {
             const canvas = document.getElementById('fftCanvas');
             if (!canvas) return;
+
+            fftSpectrumCache = spectrum;
 
             const dpr = window.devicePixelRatio || 1;
             const dw = canvas.offsetWidth;
@@ -998,6 +1004,46 @@
                 ctx.fillRect(M.left + i * barW, M.top + ph - bh, Math.max(barW, 1), bh);
             }
         }
+
+        /* ── FFT Canvas 鼠标悬停 tooltip ── */
+        (function() {
+            const canvas = document.getElementById('fftCanvas');
+            const tooltip = document.getElementById('fftTooltip');
+            if (!canvas || !tooltip) return;
+
+            canvas.addEventListener('mousemove', function(e) {
+                const rect = canvas.getBoundingClientRect();
+                const mx = e.clientX - rect.left;
+                const my = e.clientY - rect.top;
+                const w = rect.width, h = rect.height;
+                const M = { top: 8, right: 8, bottom: 24, left: 44 };
+                const pw = w - M.left - M.right;
+                const ph = h - M.top - M.bottom;
+                const bins = fftSpectrumCache.length;
+                if (!bins || mx < M.left || mx > w - M.right || my < M.top || my > h - M.bottom) {
+                    tooltip.style.display = 'none';
+                    return;
+                }
+                const idx = Math.floor((mx - M.left) / pw * bins);
+                if (idx < 0 || idx >= bins) { tooltip.style.display = 'none'; return; }
+                const freqPerBin = 400 / (bins - 1);
+                const freq = (idx * freqPerBin).toFixed(1);
+                const amp  = fftSpectrumCache[idx];
+                tooltip.innerHTML = '<span style="color:var(--accent);">' + freq + ' Hz</span> &nbsp;幅值 ' + amp;
+                tooltip.style.display = 'block';
+                /* 防止 tooltip 超出卡片右/上边界 */
+                let tx = e.clientX - rect.left + 14;
+                let ty = e.clientY - rect.top - 32;
+                if (tx + tooltip.offsetWidth > w) tx = tx - tooltip.offsetWidth - 28;
+                if (ty < 0) ty = e.clientY - rect.top + 14;
+                tooltip.style.left = tx + 'px';
+                tooltip.style.top  = ty + 'px';
+            });
+
+            canvas.addEventListener('mouseleave', function() {
+                tooltip.style.display = 'none';
+            });
+        })();
 
         function updateCharts(data) {
             document.getElementById('accelXVal').textContent = (data.acc_x ?? 0).toString();
