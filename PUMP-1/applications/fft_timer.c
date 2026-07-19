@@ -1,11 +1,11 @@
 /*
- * FFT 采样精确定时器 — TIM3 400Hz 硬件定时器
+ * FFT 采样精确定时器 — TIM3 800Hz 硬件定时器
  *
- * 用硬件定时器中断替代 rt_thread_mdelay(2) 的不精确延时，
- * 确保 FFT 采样间隔精确为 2.5ms，消除频谱抖动。
+ * 用硬件定时器中断替代 rt_thread_mdelay 的不精确延时，
+ * 确保 FFT 采样间隔精确为 1.25ms，消除频谱抖动。
  *
  * STM32F407ZG @168MHz: APB1 = 42MHz, TIM3 时钟 = 84MHz
- * PSC=83 → 1MHz, ARR=2499 → 400Hz (2.5ms)
+ * PSC=83 → 1MHz, ARR=1249 → 800Hz (1.25ms)
  */
 
 #include <rtthread.h>
@@ -65,11 +65,11 @@ int fft_timer_init(void)
     /* 配置 TIM3 基础时基
      *  APB1 定时器时钟 = HAL_RCC_GetPCLK1Freq() × 2 = 84MHz
      *  Prescaler = 84 - 1 → 1MHz 计数频率
-     *  Period    = 2500 - 1 → 400Hz (2.5ms) */
+     *  Period    = 1250 - 1 → 800Hz (1.25ms) */
     g_htim3.Instance = TIM3;
     g_htim3.Init.Prescaler         = 83;   /* 84MHz / 84 = 1MHz */
     g_htim3.Init.CounterMode       = TIM_COUNTERMODE_UP;
-    g_htim3.Init.Period            = 2499; /* 1MHz / 2500 = 400Hz */
+    g_htim3.Init.Period            = 1249; /* 1MHz / 1250 = 800Hz */
     g_htim3.Init.ClockDivision     = TIM_CLOCKDIVISION_DIV1;
     g_htim3.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_DISABLE;
 
@@ -81,7 +81,7 @@ int fft_timer_init(void)
         return -1;
     }
 
-    LOG_I("TIM3 400Hz sample timer ready (PSC=83 ARR=2499)");
+    LOG_I("TIM3 800Hz sample timer ready (PSC=83 ARR=1249)");
     return 0;
 }
 

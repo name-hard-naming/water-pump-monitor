@@ -13,9 +13,9 @@ extern "C" {
 #endif
 
 /* ==================== FFT 参数（编译期常量） ==================== */
-#define FFT_SIZE        512
-#define SAMPLE_RATE_HZ  400.0f
-#define FFT_COLLECT_MS  1280   /* 512 samples × (1000/400)ms = 1280ms */
+#define FFT_SIZE        1024
+#define SAMPLE_RATE_HZ  800.0f
+#define FFT_COLLECT_MS  1280   /* 1024 samples × (1000/800)ms = 1280ms */
 
 /* ==================== 故障类型枚举 ==================== */
 typedef enum {

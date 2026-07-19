@@ -1,6 +1,6 @@
 /*
- * FFT 采样精确定时器 (TIM3 硬件定时器, 400Hz)
- * - 替代 rt_thread_mdelay(2) 的不精确延时
+ * FFT 采样精确定时器 (TIM3 硬件定时器, 800Hz)
+ * - 替代 rt_thread_mdelay 的不精确延时
  * - 消除采样时序抖动，从根源提升 FFT 频谱稳定性
  */
 #ifndef APPLICATIONS_FFT_TIMER_H_
@@ -15,7 +15,7 @@ extern "C" {
 /* 初始化 TIM3 硬件定时器和采样信号量（系统启动时调用一次） */
 int fft_timer_init(void);
 
-/* 启动 400Hz 采样节拍 */
+/* 启动 800Hz 采样节拍 */
 int fft_timer_start(void);
 
 /* 停止采样节拍 */

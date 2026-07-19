@@ -25,13 +25,13 @@ static pump_diag_config_t g_diag_config;
  * ponytail: 若需更快响应可调到 0.4-0.5 */
 #define FFT_EMA_ALPHA  0.4f
 
-/* ==================== 全局 FFT 缓冲区 ==================== */
-static float32_t g_fft_input[FFT_BUF_SIZE];
-static float32_t g_fft_output[FFT_SIZE];
-static float32_t g_magnitude[MAG_BUF_SIZE];         /* 当前帧原始幅度谱 */
-static float32_t g_magnitude_ema[MAG_BUF_SIZE];     /* EMA 平滑后的幅度谱（用于显示和分类） */
-static float32_t g_mag_full[FFT_SIZE];             /* 全谱 512-bin: 0..255=正频, 256=Nyquist, 257..511=镜像 */
-static float32_t g_hann_window[FFT_SIZE];           /* Hann 窗，抑制频谱泄露 */
+/* ==================== 全局 FFT 缓冲区（CCM RAM — 零等待，CPU专用，禁止DMA） ==================== */
+static float32_t g_fft_input[FFT_BUF_SIZE]      __attribute__((section(".ccmram")));
+static float32_t g_fft_output[FFT_SIZE]         __attribute__((section(".ccmram")));
+static float32_t g_magnitude[MAG_BUF_SIZE]      __attribute__((section(".ccmram"))); /* 当前帧原始幅度谱 */
+static float32_t g_magnitude_ema[MAG_BUF_SIZE]  __attribute__((section(".ccmram"))); /* EMA 平滑后的幅度谱（用于显示和分类） */
+static float32_t g_mag_full[FFT_SIZE]           __attribute__((section(".ccmram"))); /* 全谱 1024-bin */
+static float32_t g_hann_window[FFT_SIZE]        __attribute__((section(".ccmram"))); /* Hann 窗，抑制频谱泄露 */
 static arm_rfft_fast_instance_f32 g_fft_instance;
 
 static int g_fft_initialized = 0;
@@ -93,14 +93,14 @@ static int axis_fft(const float32_t *samples, uint32_t len, float32_t *mag_out)
      * 正确处理 bin 0 与 Nyquist，避免将 Nyquist 混入 DC */
     /* Bin 0: DC 分量（独立处理） */
     mag_out[0] = fabsf(g_fft_output[0]);
-    /* Bins 1..N/2-1: 正频率 0.78..199.22 Hz */
+    /* Bins 1..N/2-1: 正频率 0.78..399.2 Hz */
     for (uint32_t i = 1; i < len / 2; i++) {
         float32_t real = g_fft_output[2 * i];
         float32_t imag = g_fft_output[2 * i + 1];
         float32_t mag_sq = real * real + imag * imag;
         arm_sqrt_f32(mag_sq, &mag_out[i]);
     }
-    /* pOut[1]=Nyquist (200Hz), 存入 mag_out[0]（DC 去均值后恒为0，复用此槽位） */
+    /* pOut[1]=Nyquist (400Hz), 存入 mag_out[0]（DC 去均值后恒为0，复用此槽位） */
     mag_out[0] = fabsf(g_fft_output[1]);
 
     return 0;
@@ -345,9 +345,9 @@ pump_fault_type_t fft_analyze(const float32_t *samples_x,
     if (fft_ensure_init() != 0 || sample_count != FFT_SIZE) return PUMP_FAULT_NONE;
     if (!samples_x || !samples_y || !samples_z) return PUMP_FAULT_NONE;
 
-    static float32_t mag_x[FFT_SIZE / 2];
-    static float32_t mag_y[FFT_SIZE / 2];
-    static float32_t mag_z[FFT_SIZE / 2];
+    static float32_t mag_x[FFT_SIZE / 2] __attribute__((section(".ccmram")));
+    static float32_t mag_y[FFT_SIZE / 2] __attribute__((section(".ccmram")));
+    static float32_t mag_z[FFT_SIZE / 2] __attribute__((section(".ccmram")));
 
     if (axis_fft(samples_x, FFT_SIZE, mag_x) != 0) return PUMP_FAULT_NONE;
     if (axis_fft(samples_y, FFT_SIZE, mag_y) != 0) return PUMP_FAULT_NONE;
@@ -369,18 +369,18 @@ pump_fault_type_t fft_analyze(const float32_t *samples_x,
         }
     }
 
-    /* ── 展开为完整 512-bin 对称频谱（0–400 Hz）──
+    /* ── 展开为完整 1024-bin 对称频谱（0–800 Hz）──
      * 实信号的 DFT 满足 |F(k)| = |F(N−k)|：
-     *   full[0]         = 0                   (DC = 0，均值已减)
-     *   full[1..255]     = ema[1..255]          (正频率 0.78~199.2 Hz)
-     *   full[256]        = ema[0]               (Nyquist 200Hz，取自复用槽位)
-     *   full[257..511]   = ema[255..1]          (镜像: 200.8~399.2 Hz)
-     * 分类/诊断仍用 g_magnitude_ema (256-bin, 0-200Hz) */
+     *   full[0]           = 0                     (DC = 0，均值已减)
+     *   full[1..511]      = ema[1..511]            (正频率 0.78~399.2 Hz)
+     *   full[512]         = ema[0]                 (Nyquist 400Hz，取自复用槽位)
+     *   full[513..1023]   = ema[511..1]            (镜像: 400.8~799.2 Hz)
+     * 分类/诊断仍用 g_magnitude_ema (512-bin, 0-200Hz) */
     g_mag_full[0] = 0.0f;                          /* DC = 0 */
     for (uint32_t i = 1; i < FFT_SIZE / 2; i++) {
         g_mag_full[i] = g_magnitude_ema[i];
     }
-    g_mag_full[FFT_SIZE / 2] = g_magnitude_ema[0]; /* Nyquist 200Hz */
+    g_mag_full[FFT_SIZE / 2] = g_magnitude_ema[0]; /* Nyquist 400Hz */
     for (uint32_t i = 1; i < FFT_SIZE / 2; i++) {
         g_mag_full[FFT_SIZE - i] = g_magnitude_ema[i];
     }
@@ -437,7 +437,9 @@ void remove_dc_offset(float32_t *data, uint32_t len)
 static int cmd_fft_test(int argc, char **argv)
 {
     if (fft_analysis_init(NULL) != 0) return -1;
-    static float32_t test_x[FFT_SIZE], test_y[FFT_SIZE], test_z[FFT_SIZE];
+    static float32_t test_x[FFT_SIZE] __attribute__((section(".ccmram")));
+    static float32_t test_y[FFT_SIZE] __attribute__((section(".ccmram")));
+    static float32_t test_z[FFT_SIZE] __attribute__((section(".ccmram")));
     for (int i = 0; i < FFT_SIZE; i++) {
         float t = (float)i / SAMPLE_RATE_HZ;
         test_x[i] = 1000.0f * arm_sin_f32(2.0f * PI * 25.0f * t) + 900.0f * arm_sin_f32(2.0f * PI * 50.0f * t);

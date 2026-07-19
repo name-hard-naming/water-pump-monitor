@@ -7,6 +7,7 @@ MEMORY
 {
     ROM (rx) : ORIGIN = 0x08000000, LENGTH =  1024k /* 1024K flash */
     RAM (rw) : ORIGIN = 0x20000000, LENGTH =  128k /* 128K sram */
+    CCM (rw) : ORIGIN = 0x10000000, LENGTH =   64k /* 64K CCM — 仅CPU访问，不支持DMA */
 }
 ENTRY(Reset_Handler)
 _system_stack_size = 0x400;
@@ -133,6 +134,17 @@ SECTIONS
     __bss_end = .;
 
     _end = .;
+
+    /* CCM RAM — 零等待CPU数据缓冲区（禁止DMA访问） */
+    .ccmram (NOLOAD) :
+    {
+        . = ALIGN(4);
+        _sccmram = .;
+        *(.ccmram)
+        *(.ccmram.*)
+        . = ALIGN(4);
+        _eccmram = .;
+    } > CCM
 
     /* Stabs debugging sections.  */
     .stab          0 : { *(.stab) }

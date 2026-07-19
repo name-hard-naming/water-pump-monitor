@@ -47,12 +47,12 @@ int mpu6050_init(void)
 
     /* 配置 DLPF 低通滤波为最高带宽 256Hz（禁用数字滤波），
      * 最大限度保留高频诊断特征（轴承噪声、汽蚀宽频、3X 谐波等）。
-     * 物理传感器响应自身提供抗混叠衰减，Nyquist=200Hz 以上能量极小。 */
+     * 物理传感器响应自身提供抗混叠衰减，Nyquist=400Hz 以上能量极小。 */
     if (mpu6xxx_set_param(mpu_dev, MPU6XXX_DLPF_CONFIG,
                           MPU6XXX_DLPF_DISABLE) != RT_EOK) {
         LOG_W("MPU6050 set DLPF to 256Hz failed, using default");
     } else {
-        LOG_I("MPU6050 DLPF set to 256Hz (max bandwidth, Nyquist=200Hz)");
+        LOG_I("MPU6050 DLPF set to 256Hz (max bandwidth, Nyquist=400Hz)");
     }
 
     return 0;

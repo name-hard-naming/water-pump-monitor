@@ -58,10 +58,11 @@
 #define WDT_THREAD_TICK          20
 #define WDT_FEED_PERIOD_MS       500      /* 每 500ms 喂狗一次（看门狗超时 3s） */
 
-#define VIB_THREAD_STACK_SIZE    4096   /* FFT分析需要额外栈空间 */
-#define VIB_THREAD_PRIORITY      8        /* 高优先级 — 双模：50Hz正常监测 + 400Hz FFT突发采集 */
+#define VIB_THREAD_STACK_SIZE    8192   /* 1024点FFT需额外栈空间 */
+#define VIB_THREAD_PRIORITY      8        /* 高优先级 — 双模：50Hz正常监测 + 800Hz FFT突发采集 */
 #define VIB_THREAD_TICK          5         /* 5ms 时间片，匹配 FFT 模式 2ms 快速周期 */
 #define VIB_SAMPLE_PERIOD_MS     20       /* 50Hz = 20ms */
+#define FFT_COOL_DOWN_MS         1000     /* FFT 轮间冷却期：释放 CPU 给温度/LCD 线程 */
 
 #define INA_THREAD_STACK_SIZE    2048
 #define INA_THREAD_PRIORITY      9        /* 中高优先级 — 电参数+空转重试循环 */
@@ -812,12 +813,12 @@ static void lcd_display_update(void)
 /*
  * 连续运行模式：
  *   正常模式 — 50Hz 采样，阈值比较 + 实时报警，每 200ms SPI+LCD
- *   FFT 采集模式 — 400Hz 采样 512 点 (1.28s)，完成后立即重启下一轮
+ *   FFT 采集模式 — 800Hz 采样 1024 点 (1.28s)，完成后立即重启下一轮
  *                 （不再有 10s 间隔，频谱实时更新到 LCD）
  *
  * 看门狗保护：
  *   - 每次循环开始喂狗，FFT 分析前后额外喂狗
- *   - FFT 采集期间暂停 SPI+LCD，避免 400Hz 下的 SPI 风暴和互斥锁争用
+ *   - FFT 采集期间暂停 SPI+LCD，避免 800Hz 下的 SPI 风暴和互斥锁争用
  *   - I2C 连续失败时加退避延时，防止死循环饿死其他线程
  *
  * 故障类型通过 g_sensor.fault_type 共享给 LCD/SPI，
@@ -1043,19 +1044,20 @@ static void vib_monitor_thread_entry(void *parameter)
     int spi_tick  = 0;        /* SPI+LCD 周期计数器 */
     int alarm_retry_tick = 0;  /* 报警恢复重试计数器（独立于 FFT 状态） */
 
-    /* ── FFT 数据采集缓冲区（静态分配，~6KB） ── */
-    static float32_t fft_buf_x[FFT_SIZE];
-    static float32_t fft_buf_y[FFT_SIZE];
-    static float32_t fft_buf_z[FFT_SIZE];
+    /* ── FFT 数据采集缓冲区（静态分配，~12KB，位于 CCM） ── */
+    static float32_t fft_buf_x[FFT_SIZE] __attribute__((section(".ccmram")));
+    static float32_t fft_buf_y[FFT_SIZE] __attribute__((section(".ccmram")));
+    static float32_t fft_buf_z[FFT_SIZE] __attribute__((section(".ccmram")));
     int fft_collecting = 0;   /* 0=正常模式, 1=FFT采集中 */
     int fft_idx = 0;          /* 当前采集索引 */
+    int fft_cool_down = 0;    /* FFT 轮间冷却剩余 ms，释放 CPU 给温度/LCD 线程 */
 
 
 
     /* 初始化 CMSIS-DSP FFT 引擎 */
     fft_analysis_init(NULL);   /* NULL → 使用 PUMP_DIAG_CONFIG_DEFAULT */
 
-    /* 初始化 400Hz 硬件采样定时器（替代 mdelay 不精确延时） */
+    /* 初始化 800Hz 硬件采样定时器（替代 mdelay 不精确延时） */
     if (fft_timer_init() != 0) {
         LOG_E("FFT sample timer init failed — spectrum stability degraded");
     }
@@ -1065,7 +1067,7 @@ static void vib_monitor_thread_entry(void *parameter)
         /* ═══ 每次循环开始必喂狗，确保看门狗不超时 ═══ */
         feed_dog();
 
-        /* FFT 采集模式：阻塞等待 400Hz 硬件定时器节拍（精确 2.5ms），
+        /* FFT 采集模式：阻塞等待 800Hz 硬件定时器节拍（精确 1.25ms），
          * 替代 rt_thread_mdelay(2) 的不精确延时，消除采样时序抖动 */
         if (fft_collecting) {
             fft_timer_wait(RT_WAITING_FOREVER);
@@ -1160,7 +1162,7 @@ static void vib_monitor_thread_entry(void *parameter)
 
 
 
-            /* ── FFT 数据采集（400Hz 突发模式） ── */
+            /* ── FFT 数据采集（800Hz 突发模式） ── */
             if (fft_collecting) {
 #if FFT_TEST_MODE
                 /* ★ 仿真测试：注入 25Hz+50Hz 正弦波，验证频谱是否只在左半边。
@@ -1204,7 +1206,7 @@ static void vib_monitor_thread_entry(void *parameter)
                     /* ── 下采样频谱 → g_sensor（120 bins，适配 LCD 240px 宽度） ── */
                     {
                         const float32_t *src = fft_get_spectrum();
-                        uint32_t src_bins = fft_get_spectrum_bins();  /* 256 */
+                        uint32_t src_bins = fft_get_spectrum_bins();  /* 512 */
 
                         rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
                         for (int i = 0; i < FFT_DISPLAY_BINS; i++) {
@@ -1287,10 +1289,12 @@ static void vib_monitor_thread_entry(void *parameter)
                     lcd_display_update();
                     spi_tick = 0;  /* 重置计数器 */
 
-                    /* 立即重启下一轮 FFT 采集（连续模式） */
-                    fft_collecting = 1;
-                    fft_idx = 0;
-                    fft_timer_start();  /* 重启 400Hz 精确采样节拍 */
+                    /* 进入冷却期：停止 800Hz 定时器，释放 CPU 给温度/LCD/SPI 线程。
+                     * DS18B20 OneWire 时序对抢占敏感，800Hz ISR 会破坏读数；
+                     * LVGL 显示线程需要稳定刷新周期。冷却期内 vib_mon 回退到
+                     * 50Hz mdelay(20) 慢速模式，无 TIM3 ISR 干扰。 */
+                    fft_collecting = 0;
+                    fft_cool_down  = FFT_COOL_DOWN_MS;
                 }
             }
 
@@ -1303,7 +1307,7 @@ static void vib_monitor_thread_entry(void *parameter)
             }
 
             /* 每 ~200ms 做一次 SPI 通信 + LCD 更新。
-             * 关键修复：FFT 采集期间跳过 SPI+LCD，避免 400Hz 采样率下
+             * 关键修复：FFT 采集期间跳过 SPI+LCD，避免 800Hz 采样率下
              * SPI 风暴和互斥锁争用。但报警恢复重试继续运行。 */
             if (!fft_collecting) {
                 if (++spi_tick >= VIB_SPI_LCD_INTERVAL) {
@@ -1332,13 +1336,17 @@ static void vib_monitor_thread_entry(void *parameter)
                 }
             }
 
-            /* ── FFT 采集：首次启动 + 上一轮完成后自动重启 ── */
+            /* ── FFT 采集：冷却期结束后自动启动下一轮 ── */
             if (!fft_collecting) {
-                fft_collecting = 1;
-                fft_idx = 0;
-                fft_timer_start();  /* 启动 400Hz 精确采样定时器 */
-                LOG_I("[FFT] Starting %dHz burst collection (%d samples, %.2fs)...",
-                      (int)SAMPLE_RATE_HZ, FFT_SIZE, (double)FFT_COLLECT_MS / 1000.0);
+                if (fft_cool_down > 0) {
+                    /* 冷却中不做任何事，由底部 mdelay(20) 消耗冷却时间 */
+                } else {
+                    fft_collecting = 1;
+                    fft_idx = 0;
+                    fft_timer_start();  /* 启动 800Hz 精确采样定时器 */
+                    LOG_I("[FFT] Starting %dHz burst collection (%d samples, %.2fs)...",
+                          (int)SAMPLE_RATE_HZ, FFT_SIZE, (double)FFT_COLLECT_MS / 1000.0);
+                }
             }
         }
         else
@@ -1377,6 +1385,11 @@ static void vib_monitor_thread_entry(void *parameter)
         /* ── 延时：FFT 采集时由硬件定时器控制节拍（循环顶部 fft_timer_wait），
          *      此处仅非采集模式使用 mdelay ── */
         if (!fft_collecting) {
+            /* FFT 轮间冷却倒计时：每 20ms 递减，3s 内释放 CPU 给温度/LCD 线程 */
+            if (fft_cool_down > 0) {
+                fft_cool_down -= VIB_SAMPLE_PERIOD_MS;
+                if (fft_cool_down < 0) fft_cool_down = 0;
+            }
             if (fail_count > 0) {
                 rt_thread_mdelay(1000);  /* 退避：1000ms 间隔，降低 CPU 占用 */
             } else {
@@ -2205,7 +2218,7 @@ INIT_BOARD_EXPORT(pump_early_assert_init);
  * 线程架构（5 线程 + 事件驱动报警）：
  *
  *   wdt_feed (pri 5,  500ms) — 独立喂狗，不访问任何外设，可抢占全部传感器线程
- *   vib_mon  (pri 8,  20ms)  — MPU6050 @ 50Hz + FFT 400Hz 突发采集
+ *   vib_mon  (pri 8,  20ms)  — MPU6050 @ 50Hz + FFT 800Hz 突发采集
  *   ina_mon  (pri 9,  500ms) — INA219 电参数 + 空转重试循环 + SPI + LCD
  *   main     (pri 10)        — 初始化：start_watchdog() → system_hw_init() → create_threads()
  *                               之后空循环（sleep 1s）
@@ -2224,7 +2237,7 @@ INIT_BOARD_EXPORT(pump_early_assert_init);
  *   - vib_mon 线程：每轮循环喂狗 + FFT 分析前后喂狗。
  *   - ina_mon / temp_mon / main：各自在循环中喂狗。
  *   - I2C 连续失败退避：超过 10 次后切换 100ms 间隔，防止死循环。
- *   - FFT 采集期间暂停 SPI+LCD：避免 400Hz 下的 SPI 风暴和互斥锁争用。
+ *   - FFT 采集期间暂停 SPI+LCD：避免 800Hz 下的 SPI 风暴和互斥锁争用。
  */
 /* LVGL 线程完成首次渲染后置 1，main 线程等待此标志 */
 volatile int g_lvgl_ready = 0;
