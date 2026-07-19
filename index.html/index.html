@@ -990,8 +990,8 @@
 
             /* X-axis frequency labels */
             ctx.textAlign = 'center';
-            const freqPerBin = 800 / (bins - 1);
-            for (let i = 0; i < bins; i += 20) {
+            const freqPerBin = 400 / bins;
+            for (let i = 0; i < bins; i += 40) {
                 const x = M.left + i * barW;
                 ctx.fillText((i * freqPerBin).toFixed(0) + 'Hz', x, h - M.bottom + 11);
             }
@@ -1026,7 +1026,7 @@
                 }
                 const idx = Math.floor((mx - M.left) / pw * bins);
                 if (idx < 0 || idx >= bins) { tooltip.style.display = 'none'; return; }
-                const freqPerBin = 800 / (bins - 1);
+                const freqPerBin = 400 / bins;
                 const freq = (idx * freqPerBin).toFixed(1);
                 const amp  = fftSpectrumCache[idx];
                 tooltip.innerHTML = '<span style="color:var(--accent);">' + freq + ' Hz</span> &nbsp;幅值 ' + amp;
@@ -1181,7 +1181,7 @@
 
             /* ── FFT 频谱图更新（120 bin 真实频谱数据） ── */
             let spectrum = data.fft_spectrum;
-            if (spectrum && Array.isArray(spectrum) && spectrum.length === 120) {
+            if (spectrum && Array.isArray(spectrum) && spectrum.length === 240) {
                 drawFFTSpectrum(spectrum);
             }
             /* RPM 显示 */

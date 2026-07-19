@@ -402,10 +402,10 @@ pump_fault_type_t fft_analyze(const float32_t *samples_x,
     return result;
 }
 
-const float32_t *fft_get_spectrum(void) { return g_mag_full; }
+const float32_t *fft_get_spectrum(void) { return g_magnitude_ema; }
 float fft_get_last_rpm(void)             { return g_last_rpm; }
 pump_fault_type_t fft_get_last_fault(void) { return (pump_fault_type_t)g_last_fault; }
-uint32_t fft_get_spectrum_bins(void)     { return FFT_SIZE; }
+uint32_t fft_get_spectrum_bins(void)     { return FFT_SIZE / 2; }  /* 仅正频率 0..Nyquist */
 
 const char *fft_fault_name(pump_fault_type_t fault)
 {

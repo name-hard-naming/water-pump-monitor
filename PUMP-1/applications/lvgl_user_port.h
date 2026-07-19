@@ -67,8 +67,8 @@ struct pump_display_data {
     uint16_t fft_harmonic_search_half_width_hz; /* 2X搜索半宽 (×10 Hz) */
     uint16_t fft_harmonic_search_min_hz;         /* 2X搜索下限 (×10 Hz) */
 
-    /* ── FFT 实时频谱数据（vib_mon 写入，LVGL 线程只读，~120 bins 下采样） ── */
-#define FFT_DISPLAY_BINS  120
+    /* ── FFT 实时频谱数据（vib_mon 写入，LVGL 线程只读，~240 bins 下采样） ── */
+#define FFT_DISPLAY_BINS  240
     uint16_t fft_spectrum[FFT_DISPLAY_BINS];  /* 下采样幅度，分辨率 ~1.67 Hz/bin */
     float    fft_last_rpm;           /* 最近一次 FFT 估算转速 */
     uint8_t  fft_last_fault;         /* 最近一次 FFT 故障类型 */

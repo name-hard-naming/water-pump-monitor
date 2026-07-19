@@ -145,11 +145,11 @@ typedef struct __attribute__((packed)) {
 /* FFT 频谱分片帧（与主控端 fft_spectrum_frame_t 内存布局一致，64 字节） */
 #define FRAME_HEAD_FFT_SPECTRUM  0xA55B
 #define FFT_SPECTRUM_CHUNK_BINS  30
-#define FFT_SPECTRUM_CHUNKS      4
+#define FFT_SPECTRUM_CHUNKS      8
 
 typedef struct __attribute__((packed)) {
     uint16_t head;           /* 0xA55B */
-    uint8_t  chunk_id;       /* 0-3: 当前分片编号 */
+    uint8_t  chunk_id;       /* 0-7: 当前分片编号 */
     uint8_t  total_chunks;   /* 4: 总分片数 */
     uint16_t bins[FFT_SPECTRUM_CHUNK_BINS]; /* 30 个频谱 bin */
 } fft_spectrum_frame_t;  /* 64 字节 */
@@ -252,9 +252,9 @@ static diag_config_frame_t g_master_diag_cfg;
 static bool                g_master_diag_updated = false;
 
 /* FFT 频谱数据（SPI 从机分片重组） */
-static uint16_t g_fft_spectrum[120];
+static uint16_t g_fft_spectrum[240];
 static bool     g_fft_spectrum_updated = false;
-static uint8_t  g_fft_chunk_mask = 0;   /* 位掩码：4 个 chunk 全到齐才上报 */
+static uint8_t  g_fft_chunk_mask = 0;   /* 位掩码：8 个 chunk 全到齐才上报 */
 
 /* ==================== 前向声明 ==================== */
 static void process_wifi_config(void);
@@ -947,12 +947,12 @@ static void spi_slave_task(void *pvParameters)
                 if (cid < FFT_SPECTRUM_CHUNKS) {
                     if (xSemaphoreTake(g_data_mutex, portMAX_DELAY) == pdTRUE) {
                         uint16_t start = cid * FFT_SPECTRUM_CHUNK_BINS;
-                        for (int i = 0; i < FFT_SPECTRUM_CHUNK_BINS && (start + i) < 120; i++) {
+                        for (int i = 0; i < FFT_SPECTRUM_CHUNK_BINS && (start + i) < 240; i++) {
                             g_fft_spectrum[start + i] = fft->bins[i];
                         }
                         if (cid == 0) g_fft_chunk_mask = 0;  /* 新周期，丢弃旧周期残余 */
                         g_fft_chunk_mask |= (1 << cid);
-                        if (g_fft_chunk_mask == 0x0F) {   /* 4 chunk 全到齐 */
+                        if (g_fft_chunk_mask == 0xFF) {   /* 8 chunk 全到齐 */
                             g_fft_spectrum_updated = true;
                             g_fft_chunk_mask = 0;
                         }
@@ -1027,7 +1027,7 @@ static void mqtt_report_task(void *pvParameters)
 {
     ESP_LOGI(TAG, "[MQTT Task] Started on Core %d", xPortGetCoreID());
     pump_frame_t tx_snapshot;
-    static char json_pub_buf[2560];  /* ponytail: static 避免栈溢出, 原为栈变量 */
+    static char json_pub_buf[3200];  /* ponytail: static 避免栈溢出, 原为栈变量 */
     TickType_t last_offline_heartbeat = 0;
 
     while (1) {
@@ -1124,11 +1124,11 @@ static void mqtt_report_task(void *pvParameters)
                                     : "unknown";
 
             /* ── 构建 FFT 频谱数组字符串 ── */
-            static char fft_arr[800];  /* ponytail: static 避免栈溢出 */
+            static char fft_arr[1600];  /* ponytail: static 避免栈溢出 */
             fft_arr[0] = '\0';
             {
                 bool has_fft = false;
-                uint16_t fft_snap[120];
+                uint16_t fft_snap[240];
                 if (xSemaphoreTake(g_data_mutex, pdMS_TO_TICKS(5)) == pdTRUE) {
                     if (g_fft_spectrum_updated) {
                         memcpy(fft_snap, g_fft_spectrum, sizeof(fft_snap));
@@ -1139,7 +1139,7 @@ static void mqtt_report_task(void *pvParameters)
                 }
                 if (has_fft) {
                     int off = snprintf(fft_arr, sizeof(fft_arr), "\"fft_spectrum\":[");
-                    for (int i = 0; i < 120; i++) {
+                    for (int i = 0; i < 240; i++) {
                         off += snprintf(fft_arr + off, sizeof(fft_arr) - off,
                                         "%s%u", (i > 0) ? "," : "", fft_snap[i]);
                     }

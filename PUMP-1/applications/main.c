@@ -161,7 +161,7 @@ static struct
     uint16_t fft_harmonic_search_half_width_hz; /* 2X搜索半宽 (×10 Hz) */
     uint16_t fft_harmonic_search_min_hz;         /* 2X搜索下限 (×10 Hz) */
 
-    /* ── FFT 实时频谱（vib_mon 写入，LCD 只读，下采样 256→120 bins） ── */
+    /* ── FFT 实时频谱（vib_mon 写入，LCD 只读，下采样 512→240 bins） ── */
     uint16_t fft_spectrum[FFT_DISPLAY_BINS];
     float    fft_last_rpm;
     uint8_t  fft_last_fault;
@@ -172,7 +172,7 @@ static struct
  * 修改 FFT_TEST_MODE 为 1 → 注入 25Hz+50Hz 仿真正弦波，验证 FFT→显示全链路
  * 改为 0 → 恢复真实 MPU6050 传感器数据
  * 验证完成后改回 0 重新编译即可，无需保留死代码 */
-#define FFT_TEST_MODE  0                /* 0=真实传感器, 1=仿真正弦波 */
+#define FFT_TEST_MODE  1                /* 0=真实传感器, 1=仿真正弦波 */
 static float g_fft_test_f1   = 25.0f;   /* 仿真频率1 Hz */
 static float g_fft_test_f2   = 50.0f;   /* 仿真频率2 Hz */
 
@@ -1165,13 +1165,13 @@ static void vib_monitor_thread_entry(void *parameter)
             /* ── FFT 数据采集（800Hz 突发模式） ── */
             if (fft_collecting) {
 #if FFT_TEST_MODE
-                /* ★ 仿真测试：注入 25Hz+50Hz 正弦波，验证频谱是否只在左半边。
-                 * 若 LCD/网页右半边出现镜像峰 → FFT 解析有 bug。
+                /* ★ 仿真测试：注入 25Hz+50Hz 正弦波（幅度已缩至 uint16 安全范围）。
+                 * 频谱应显示两个清晰峰值 @ 25Hz 和 50Hz，无截断。
                  * 验证完成后将上面 #define FFT_TEST_MODE 改回 0 重新编译。 */
                 {
                     float t = (float)fft_idx / SAMPLE_RATE_HZ;
-                    float sig = 800.0f * arm_sin_f32(2.0f * PI * g_fft_test_f1 * t)
-                              + 600.0f * arm_sin_f32(2.0f * PI * g_fft_test_f2 * t);
+                    float sig = 80.0f * arm_sin_f32(2.0f * PI * g_fft_test_f1 * t)
+                              + 60.0f * arm_sin_f32(2.0f * PI * g_fft_test_f2 * t);
                     fft_buf_x[fft_idx] = sig;
                     fft_buf_y[fft_idx] = sig * 0.8f;
                     fft_buf_z[fft_idx] = sig * 0.5f;
@@ -1203,23 +1203,21 @@ static void vib_monitor_thread_entry(void *parameter)
 
                     feed_dog();  /* FFT 计算后喂狗 */
 
-                    /* ── 下采样频谱 → g_sensor（120 bins，适配 LCD 240px 宽度） ── */
+                    /* ── 下采样频谱 → g_sensor（240 bins，适配 LCD 240px 宽度） ── */
                     {
                         const float32_t *src = fft_get_spectrum();
                         uint32_t src_bins = fft_get_spectrum_bins();  /* 512 */
 
                         rt_mutex_take(&g_sensor_mutex, RT_WAITING_FOREVER);
                         for (int i = 0; i < FFT_DISPLAY_BINS; i++) {
-                            /* 线性映射：display_bin → 源 bin 范围，取区间最大值 */
-                            float idx_f = (float)i * (float)src_bins / (float)FFT_DISPLAY_BINS;
-                            int   idx0  = (int)idx_f;
-                            int   idx1  = idx0 + 1;
-                            if (idx1 >= (int)src_bins) idx1 = (int)src_bins - 1;
+                            /* 纯整数左闭右开 [i0, i1)，零重叠零遗漏 */
+                            int i0 = (i * (int)src_bins) / FFT_DISPLAY_BINS;
+                            int i1 = ((i + 1) * (int)src_bins) / FFT_DISPLAY_BINS;
 
-                            float v0 = src[idx0];
-                            float v1 = src[idx1];
-                            float frac = idx_f - (float)idx0;
-                            float val  = v0 + (v1 - v0) * frac;   /* 线性插值 */
+                            float val = 0.0f;
+                            for (int j = i0; j < i1; j++) {
+                                if (src[j] > val) val = src[j];
+                            }
                             if (val > 65535.0f) val = 65535.0f;
 
                             g_sensor.fft_spectrum[i] = (uint16_t)val;

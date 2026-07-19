@@ -74,11 +74,11 @@ typedef struct __attribute__((packed))
 /*
  * 主控端通过 SPI 8 周期轮转发送三种帧:
  *   传感器帧 (0xAA55) 占 4/8, FFT 频谱帧 (0xA55B) 占 3/8, 诊断配置帧 (0xA55C) 占 1/8。
- * 每帧携带 30 个 uint16_t bin，4 帧完成 120 bin 全频谱传输。
+ * 每帧携带 30 个 uint16_t bin，8 帧完成 240 bin 全频谱传输。
  */
 #define FRAME_HEAD_FFT_SPECTRUM  0xA55B
 #define FFT_SPECTRUM_CHUNK_BINS  30
-#define FFT_SPECTRUM_CHUNKS      4
+#define FFT_SPECTRUM_CHUNKS      8
 
 typedef struct __attribute__((packed))
 {
