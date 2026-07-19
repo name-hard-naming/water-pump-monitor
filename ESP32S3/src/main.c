@@ -1127,24 +1127,21 @@ static void mqtt_report_task(void *pvParameters)
             static char fft_arr[1600];  /* ponytail: static 避免栈溢出 */
             fft_arr[0] = '\0';
             {
-                bool has_fft = false;
+                /* 始终附带最新频谱缓存，避免网页端因字段缺失而 Canvas 冻结。
+                 * g_fft_spectrum_updated 仅用于日志/调试，不再作为门控条件。 */
                 uint16_t fft_snap[240];
+                memset(fft_snap, 0, sizeof(fft_snap));
                 if (xSemaphoreTake(g_data_mutex, pdMS_TO_TICKS(5)) == pdTRUE) {
-                    if (g_fft_spectrum_updated) {
-                        memcpy(fft_snap, g_fft_spectrum, sizeof(fft_snap));
-                        g_fft_spectrum_updated = false;
-                        has_fft = true;
-                    }
+                    memcpy(fft_snap, g_fft_spectrum, sizeof(fft_snap));
+                    g_fft_spectrum_updated = false;
                     xSemaphoreGive(g_data_mutex);
                 }
-                if (has_fft) {
-                    int off = snprintf(fft_arr, sizeof(fft_arr), "\"fft_spectrum\":[");
-                    for (int i = 0; i < 240; i++) {
-                        off += snprintf(fft_arr + off, sizeof(fft_arr) - off,
-                                        "%s%u", (i > 0) ? "," : "", fft_snap[i]);
-                    }
-                    snprintf(fft_arr + off, sizeof(fft_arr) - off, "],");
+                int off = snprintf(fft_arr, sizeof(fft_arr), "\"fft_spectrum\":[");
+                for (int i = 0; i < 240; i++) {
+                    off += snprintf(fft_arr + off, sizeof(fft_arr) - off,
+                                    "%s%u", (i > 0) ? "," : "", fft_snap[i]);
                 }
+                snprintf(fft_arr + off, sizeof(fft_arr) - off, "],");
             }
 
             /* ── 读取主控端上报的诊断配置 ──
