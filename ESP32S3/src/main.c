@@ -950,6 +950,7 @@ static void spi_slave_task(void *pvParameters)
                         for (int i = 0; i < FFT_SPECTRUM_CHUNK_BINS && (start + i) < 120; i++) {
                             g_fft_spectrum[start + i] = fft->bins[i];
                         }
+                        if (cid == 0) g_fft_chunk_mask = 0;  /* 新周期，丢弃旧周期残余 */
                         g_fft_chunk_mask |= (1 << cid);
                         if (g_fft_chunk_mask == 0x0F) {   /* 4 chunk 全到齐 */
                             g_fft_spectrum_updated = true;
