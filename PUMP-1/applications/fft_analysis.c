@@ -164,7 +164,7 @@ static pump_fault_type_t classify_fault(const float32_t *mag, uint32_t bins)
     if (peak1_bin < 0) return PUMP_FAULT_UNAVAILABLE;
 
     float peak1_freq = peak1_bin * FREQ_RESOLUTION;
-    float tol = g_diag_config.harmonic_tolerance_hz;
+    float half_w = g_diag_config.harmonic_search_half_width_hz;
 
     /* ── 2. 信号质量检查 ── */
     {
@@ -181,7 +181,6 @@ static pump_fault_type_t classify_fault(const float32_t *mag, uint32_t bins)
     /* ── 3. 找 2X 谐波（配置化搜索半宽 + 下限保护）── */
     float32_t peak2_amp = 0.0f;
     float target_2x = peak1_freq * 2.0f;
-    float half_w = g_diag_config.harmonic_search_half_width_hz;
     float search_2x_low  = target_2x - half_w;
     float search_2x_high = target_2x + half_w;
     if (search_2x_low < g_diag_config.harmonic_search_min_hz)
@@ -191,12 +190,14 @@ static pump_fault_type_t classify_fault(const float32_t *mag, uint32_t bins)
                                   &peak2_amp);
     float peak2_freq = peak2_bin * FREQ_RESOLUTION;
 
-    /* ── 4. 找 3X 谐波 ── */
+    /* ── 4. 找 3X 谐波（统一使用谐波搜索半宽） ── */
     float32_t peak3_amp = 0.0f;
     float target_3x = peak1_freq * 3.0f;
+    float search_3x_low  = target_3x - half_w;
+    float search_3x_high = target_3x + half_w;
+    if (search_3x_high > nyquist) search_3x_high = nyquist;
     int peak3_bin = find_peak_bin(mag, bins,
-                                  target_3x - tol * 1.5f,
-                                  target_3x + tol * 1.5f,
+                                  search_3x_low, search_3x_high,
                                   &peak3_amp);
 
     /* ── 5. 谐波频带能量分析（并集，逐 bin 判断，消除重叠重复计数）── */
@@ -221,13 +222,15 @@ static pump_fault_type_t classify_fault(const float32_t *mag, uint32_t bins)
     float32_t non_harm_ratio = non_harmonic / (total_energy + 0.001f);
 
     /* ── 6. 归一化谐波比 ── */
-    float32_t ratio_2x_1x = (peak2_bin >= 0 && peak1_amp > 0.0f) ? (peak2_amp / peak1_amp) : 0.0f;
-    float32_t ratio_3x_1x = (peak3_bin >= 0 && peak1_amp > 0.0f) ? (peak3_amp / peak1_amp) : 0.0f;
+    float32_t ratio_2x_1x   = (peak2_bin >= 0 && peak1_amp > 0.0f) ? (peak2_amp / peak1_amp) : 0.0f;
+    float32_t ratio_3x_1x   = (peak3_bin >= 0 && peak1_amp > 0.0f) ? (peak3_amp / peak1_amp) : 0.0f;
 
-    LOG_I("[FFT] 1X=%.1fHz(%.1f) 2X=%.1fHz(%.1f,ratio=%.2f) nonHarm=%.2f total=%.1f",
+    LOG_I("[FFT] 1X=%.1fHz(%.1f) 2X=%.1fHz(%.1f,r=%.2f) 3X=%.1fHz(%.1f,r=%.2f) nonHarm=%.2f total=%.1f",
           (double)peak1_freq, (double)peak1_amp,
           (double)(peak2_bin >= 0 ? peak2_bin * FREQ_RESOLUTION : 0),
           (double)peak2_amp, (double)ratio_2x_1x,
+          (double)(peak3_bin >= 0 ? peak3_bin * FREQ_RESOLUTION : 0),
+          (double)peak3_amp, (double)ratio_3x_1x,
           (double)non_harm_ratio, (double)total_energy);
 
     /* =============================================================
