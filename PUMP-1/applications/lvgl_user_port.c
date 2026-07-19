@@ -797,18 +797,28 @@ static void display_refresh(void)
 
     /* FFT 频谱数据更新 — 始终更新，不依赖 fresh 标志
      * ponytail: fft_spectrum_fresh 可能被多线程竞态破坏，无条件更新
-     * 频谱柱状图，Y 轴缩小阈值从 /4 加宽到 /10 防止泵停机时跳变。 */
+     * 先用 uint16_t 找最大值，超过 int16_t 上限(32767)时等比右移，
+     * 避免 uint16→int16 溢出为负数导致柱状图消失、Y 轴卡在 50。 */
     {
-        lv_coord_t fft_max = 1;
+        uint16_t raw_max = 1;
         for (int i = 0; i < FFT_DISPLAY_BINS; i++) {
-            lv_coord_t v = (lv_coord_t)d.fft_spectrum[i];
-            fft_bar_data[i] = v;
-            if (v > fft_max) fft_max = v;
+            if (d.fft_spectrum[i] > raw_max) raw_max = d.fft_spectrum[i];
         }
 
-        /* Y 轴自适应：放大 80% 立即响应，缩小 10% 才响应（宽滞后防抖） */
+        uint8_t shift = 0;
+        while (raw_max > 32767) { raw_max >>= 1; shift++; }
+
+        lv_coord_t fft_max = (lv_coord_t)raw_max;
+        for (int i = 0; i < FFT_DISPLAY_BINS; i++) {
+            fft_bar_data[i] = (lv_coord_t)(d.fft_spectrum[i] >> shift);
+        }
+
+        /* Y 轴自适应：放大 80% 立即响应，缩小 10% 才响应（宽滞后防抖）
+         * int32_t 乘法防 fft_max*5/4 溢出 int16_t，钳位到 32767 */
         if (fft_max > fft_y_max * 8 / 10 || fft_max < fft_y_max / 10) {
-            fft_y_max = fft_max * 5 / 4;
+            int32_t new_max = (int32_t)fft_max * 5 / 4;
+            if (new_max > 32767) new_max = 32767;
+            fft_y_max = (lv_coord_t)new_max;
             if (fft_y_max < 50) fft_y_max = 50;
             lv_chart_set_range(g_chart_fft, LV_CHART_AXIS_PRIMARY_Y, 0, fft_y_max);
         }
