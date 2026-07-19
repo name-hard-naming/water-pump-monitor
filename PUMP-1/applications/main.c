@@ -1218,6 +1218,10 @@ static void vib_monitor_thread_entry(void *parameter)
                             for (int j = i0; j < i1; j++) {
                                 if (src[j] > val) val = src[j];
                             }
+                            /* 缩放因子 256：将 float32 幅度映射到 uint16 范围，
+                             * 避免硬截断导致频谱峰值削顶。
+                             * 网页端/LCD 显示时需乘以 256 还原真实幅度。 */
+                            val /= 256.0f;
                             if (val > 65535.0f) val = 65535.0f;
 
                             g_sensor.fft_spectrum[i] = (uint16_t)val;

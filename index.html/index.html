@@ -975,7 +975,7 @@
             ctx.textAlign = 'right';
             for (let i = 0; i <= ySteps; i++) {
                 const y = M.top + ph * i / ySteps;
-                const val = Math.round(maxVal * (ySteps - i) / ySteps);
+                const val = Math.round(maxVal * 256 * (ySteps - i) / ySteps);
                 ctx.strokeStyle = 'rgba(255,255,255,0.04)';
                 ctx.beginPath();
                 ctx.moveTo(M.left, y);
@@ -1028,7 +1028,7 @@
                 if (idx < 0 || idx >= bins) { tooltip.style.display = 'none'; return; }
                 const freqPerBin = 400 / bins;
                 const freq = (idx * freqPerBin).toFixed(1);
-                const amp  = fftSpectrumCache[idx];
+                const amp  = fftSpectrumCache[idx] * 256;
                 tooltip.innerHTML = '<span style="color:var(--accent);">' + freq + ' Hz</span> &nbsp;幅值 ' + amp;
                 tooltip.style.display = 'block';
                 /* 防止 tooltip 超出卡片右/上边界 */
