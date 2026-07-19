@@ -167,6 +167,14 @@ static struct
     uint8_t  fft_spectrum_fresh;      /* 1=有新的频谱数据 */
 } g_sensor;
 
+/* ── FFT 仿真测试模式 ──
+ * 修改 FFT_TEST_MODE 为 1 → 注入 25Hz+50Hz 仿真正弦波，验证 FFT→显示全链路
+ * 改为 0 → 恢复真实 MPU6050 传感器数据
+ * 验证完成后改回 0 重新编译即可，无需保留死代码 */
+#define FFT_TEST_MODE  0                /* 0=真实传感器, 1=仿真正弦波 */
+static float g_fft_test_f1   = 25.0f;   /* 仿真频率1 Hz */
+static float g_fft_test_f2   = 50.0f;   /* 仿真频率2 Hz */
+
 /* INA219 设备句柄（仅 ina219_mon 线程访问，无需锁） */
 static struct ina219_device g_ina219_dev;
 
@@ -1152,10 +1160,23 @@ static void vib_monitor_thread_entry(void *parameter)
 
             /* ── FFT 数据采集（400Hz 突发模式） ── */
             if (fft_collecting) {
-                /* 正在采集中 → 存入缓冲区 */
+#if FFT_TEST_MODE
+                /* ★ 仿真测试：注入 25Hz+50Hz 正弦波，验证频谱是否只在左半边。
+                 * 若 LCD/网页右半边出现镜像峰 → FFT 解析有 bug。
+                 * 验证完成后将上面 #define FFT_TEST_MODE 改回 0 重新编译。 */
+                {
+                    float t = (float)fft_idx / SAMPLE_RATE_HZ;
+                    float sig = 800.0f * arm_sin_f32(2.0f * PI * g_fft_test_f1 * t)
+                              + 600.0f * arm_sin_f32(2.0f * PI * g_fft_test_f2 * t);
+                    fft_buf_x[fft_idx] = sig;
+                    fft_buf_y[fft_idx] = sig * 0.8f;
+                    fft_buf_z[fft_idx] = sig * 0.5f;
+                }
+#else
                 fft_buf_x[fft_idx] = (float32_t)accel.x;
                 fft_buf_y[fft_idx] = (float32_t)accel.y;
                 fft_buf_z[fft_idx] = (float32_t)accel.z;
+#endif
                 fft_idx++;
 
                 if (fft_idx >= FFT_SIZE) {
@@ -2246,3 +2267,5 @@ int main(void)
 
     return RT_EOK;
 }
+
+

@@ -76,9 +76,11 @@ static int axis_fft(const float32_t *samples, uint32_t len, float32_t *mag_out)
     }
     float32_t mean = sum / (float32_t)len;
 
+    /* arm_rfft_fast_f32 要求输入为 N 个实数平铺（非交错复数）。
+     * 旧代码错误地填充为 [real,0,real,0,...] 格式（零值插入 = 2× 上采样），
+     * 导致频率轴压缩一半 + 关于 Nyquist 镜像对称。 */
     for (uint32_t i = 0; i < len; i++) {
-        g_fft_input[2 * i]     = (samples[i] - mean) * g_hann_window[i];
-        g_fft_input[2 * i + 1] = 0.0f;
+        g_fft_input[i] = (samples[i] - mean) * g_hann_window[i];
     }
 
     arm_rfft_fast_f32(&g_fft_instance, g_fft_input, g_fft_output, 0);
