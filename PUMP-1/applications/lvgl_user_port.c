@@ -250,7 +250,7 @@ static void chart_fft_draw_cb(lv_event_t *e)
     if (dsc->id == LV_CHART_AXIS_PRIMARY_X && dsc->text) {
         if (dsc->value % 30 == 0)
             lv_snprintf(dsc->text, dsc->text_length, "%d",
-                        (int)(dsc->value * 200 / FFT_DISPLAY_BINS));
+                        (int)(dsc->value * 400 / FFT_DISPLAY_BINS));
         else
             dsc->text[0] = '\0';
     }

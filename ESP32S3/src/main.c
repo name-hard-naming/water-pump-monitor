@@ -254,6 +254,7 @@ static bool                g_master_diag_updated = false;
 /* FFT 频谱数据（SPI 从机分片重组） */
 static uint16_t g_fft_spectrum[120];
 static bool     g_fft_spectrum_updated = false;
+static uint8_t  g_fft_chunk_mask = 0;   /* 位掩码：4 个 chunk 全到齐才上报 */
 
 /* ==================== 前向声明 ==================== */
 static void process_wifi_config(void);
@@ -949,7 +950,11 @@ static void spi_slave_task(void *pvParameters)
                         for (int i = 0; i < FFT_SPECTRUM_CHUNK_BINS && (start + i) < 120; i++) {
                             g_fft_spectrum[start + i] = fft->bins[i];
                         }
-                        g_fft_spectrum_updated = true;
+                        g_fft_chunk_mask |= (1 << cid);
+                        if (g_fft_chunk_mask == 0x0F) {   /* 4 chunk 全到齐 */
+                            g_fft_spectrum_updated = true;
+                            g_fft_chunk_mask = 0;
+                        }
                         xSemaphoreGive(g_data_mutex);
                     }
                 }

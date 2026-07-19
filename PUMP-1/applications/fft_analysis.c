@@ -30,6 +30,7 @@ static float32_t g_fft_input[FFT_BUF_SIZE];
 static float32_t g_fft_output[FFT_SIZE];
 static float32_t g_magnitude[MAG_BUF_SIZE];         /* 当前帧原始幅度谱 */
 static float32_t g_magnitude_ema[MAG_BUF_SIZE];     /* EMA 平滑后的幅度谱（用于显示和分类） */
+static float32_t g_mag_full[FFT_SIZE];             /* 全谱 512-bin: 0..255=正频, 256=Nyquist, 257..511=镜像 */
 static float32_t g_hann_window[FFT_SIZE];           /* Hann 窗，抑制频谱泄露 */
 static arm_rfft_fast_instance_f32 g_fft_instance;
 
@@ -85,14 +86,23 @@ static int axis_fft(const float32_t *samples, uint32_t len, float32_t *mag_out)
 
     arm_rfft_fast_f32(&g_fft_instance, g_fft_input, g_fft_output, 0);
 
-    for (uint32_t i = 0; i < len / 2; i++) {
+    /* CMSIS-DSP packed 输出格式：
+     *   pOut[0] = F(0).real    (DC)
+     *   pOut[1] = F(N/2).real  (Nyquist, 实信号虚部恒为0)
+     *   pOut[2k]   = F(k).real, pOut[2k+1] = F(k).imag  (k=1..N/2-1)
+     * 正确处理 bin 0 与 Nyquist，避免将 Nyquist 混入 DC */
+    /* Bin 0: DC 分量（独立处理） */
+    mag_out[0] = fabsf(g_fft_output[0]);
+    /* Bins 1..N/2-1: 正频率 0.78..199.22 Hz */
+    for (uint32_t i = 1; i < len / 2; i++) {
         float32_t real = g_fft_output[2 * i];
         float32_t imag = g_fft_output[2 * i + 1];
         float32_t mag_sq = real * real + imag * imag;
         arm_sqrt_f32(mag_sq, &mag_out[i]);
     }
+    /* pOut[1]=Nyquist (200Hz), 存入 mag_out[0]（DC 去均值后恒为0，复用此槽位） */
+    mag_out[0] = fabsf(g_fft_output[1]);
 
-    mag_out[0] = 0.0f; /* DC 分量清零 */
     return 0;
 }
 
@@ -359,6 +369,22 @@ pump_fault_type_t fft_analyze(const float32_t *samples_x,
         }
     }
 
+    /* ── 展开为完整 512-bin 对称频谱（0–400 Hz）──
+     * 实信号的 DFT 满足 |F(k)| = |F(N−k)|：
+     *   full[0]         = 0                   (DC = 0，均值已减)
+     *   full[1..255]     = ema[1..255]          (正频率 0.78~199.2 Hz)
+     *   full[256]        = ema[0]               (Nyquist 200Hz，取自复用槽位)
+     *   full[257..511]   = ema[255..1]          (镜像: 200.8~399.2 Hz)
+     * 分类/诊断仍用 g_magnitude_ema (256-bin, 0-200Hz) */
+    g_mag_full[0] = 0.0f;                          /* DC = 0 */
+    for (uint32_t i = 1; i < FFT_SIZE / 2; i++) {
+        g_mag_full[i] = g_magnitude_ema[i];
+    }
+    g_mag_full[FFT_SIZE / 2] = g_magnitude_ema[0]; /* Nyquist 200Hz */
+    for (uint32_t i = 1; i < FFT_SIZE / 2; i++) {
+        g_mag_full[FFT_SIZE - i] = g_magnitude_ema[i];
+    }
+
     /* 后续 RPM 估计和故障分类均使用 EMA 平滑后的频谱 */
     if (rpm_estimated) {
         float32_t peak_amp;
@@ -376,10 +402,10 @@ pump_fault_type_t fft_analyze(const float32_t *samples_x,
     return result;
 }
 
-const float32_t *fft_get_spectrum(void) { return g_magnitude_ema; }
+const float32_t *fft_get_spectrum(void) { return g_mag_full; }
 float fft_get_last_rpm(void)             { return g_last_rpm; }
 pump_fault_type_t fft_get_last_fault(void) { return (pump_fault_type_t)g_last_fault; }
-uint32_t fft_get_spectrum_bins(void)     { return MAG_BUF_SIZE; }
+uint32_t fft_get_spectrum_bins(void)     { return FFT_SIZE; }
 
 const char *fft_fault_name(pump_fault_type_t fault)
 {

@@ -511,9 +511,12 @@ static void spi_communicate(void)
     diag_cfg.harmonic_search_min_hz       = g_sensor.fft_harmonic_search_min_hz;
     diag_cfg.diag_config_modified         = g_sensor.fft_config_modified;
 
-    /* FFT 实时频谱（用于交替发送到网页端） */
-    uint16_t fft_spec_buf[FFT_DISPLAY_BINS];
-    memcpy(fft_spec_buf, g_sensor.fft_spectrum, sizeof(fft_spec_buf));
+    /* FFT 实时频谱（静态缓冲，分片序列起点快照一次，确保 ESP32 收到的
+     * 4 个分片来自同一帧，避免混合不同 FFT 帧导致网页端频谱不对称） */
+    static uint8_t  fft_chunk_seq = 0;
+    static uint16_t fft_spec_buf[FFT_DISPLAY_BINS];
+    if (fft_chunk_seq == 0)
+        memcpy(fft_spec_buf, g_sensor.fft_spectrum, sizeof(fft_spec_buf));
 
     /* INA219 数据也来自 g_sensor */
     {
@@ -537,7 +540,6 @@ static void spi_communicate(void)
      * 周期 0..7 → sensor(0,2,4,6) spectrum(1,3,5) diag_cfg(7)
      * 诊断配置每 8 个 SPI 周期发送一次 (~0.8-1.6s 取决于调用频率)
      */
-    static uint8_t fft_chunk_seq = 0;
     static uint8_t spi_cycle     = 0;
     uint8_t cycle_mod = spi_cycle & 0x07;
     spi_cycle++;
