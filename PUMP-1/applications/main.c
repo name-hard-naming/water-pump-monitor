@@ -172,7 +172,7 @@ static struct
  * 修改 FFT_TEST_MODE 为 1 → 注入 25Hz+50Hz 仿真正弦波，验证 FFT→显示全链路
  * 改为 0 → 恢复真实 MPU6050 传感器数据
  * 验证完成后改回 0 重新编译即可，无需保留死代码 */
-#define FFT_TEST_MODE  1                /* 0=真实传感器, 1=仿真正弦波 */
+#define FFT_TEST_MODE  0                /* 0=真实传感器, 1=仿真正弦波 */
 static float g_fft_test_f1   = 25.0f;   /* 仿真频率1 Hz */
 static float g_fft_test_f2   = 50.0f;   /* 仿真频率2 Hz */
 

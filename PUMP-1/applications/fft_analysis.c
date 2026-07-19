@@ -23,13 +23,13 @@ static pump_diag_config_t g_diag_config;
 /* 指数移动平均平滑系数：0=完全不变（冻结），1=不平滑（瞬时响应）
  * 0.25 意味着新帧贡献 25%，历史 EMA 保留 75%，约 4 帧 (~5s) 达到稳态
  * ponytail: 若需更快响应可调到 0.4-0.5 */
-#define FFT_EMA_ALPHA  0.4f
+#define FFT_EMA_ALPHA  0.7f
 
 /* ==================== 全局 FFT 缓冲区（CCM RAM — 零等待，CPU专用，禁止DMA） ==================== */
 static float32_t g_fft_input[FFT_BUF_SIZE]      __attribute__((section(".ccmram")));
 static float32_t g_fft_output[FFT_SIZE]         __attribute__((section(".ccmram")));
 static float32_t g_magnitude[MAG_BUF_SIZE]      __attribute__((section(".ccmram"))); /* 当前帧原始幅度谱 */
-static float32_t g_magnitude_ema[MAG_BUF_SIZE]  __attribute__((section(".ccmram"))); /* EMA 平滑后的幅度谱（用于显示和分类） */
+static float32_t g_magnitude_ema[MAG_BUF_SIZE]  __attribute__((section(".ccmram"))); /* EMA 平滑后的幅度谱（用于诊断分类） */
 static float32_t g_mag_full[FFT_SIZE]           __attribute__((section(".ccmram"))); /* 全谱 1024-bin */
 static float32_t g_hann_window[FFT_SIZE]        __attribute__((section(".ccmram"))); /* Hann 窗，抑制频谱泄露 */
 static arm_rfft_fast_instance_f32 g_fft_instance;
@@ -105,7 +105,6 @@ static int axis_fft(const float32_t *samples, uint32_t len, float32_t *mag_out)
 
     return 0;
 }
-
 /* ==================== 合成三轴幅度谱 ==================== */
 static void combine_spectra(const float32_t *mag_x, const float32_t *mag_y, const float32_t *mag_z,
                             float32_t *mag_combined, uint32_t bins)
