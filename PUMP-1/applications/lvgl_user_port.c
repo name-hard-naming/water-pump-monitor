@@ -248,7 +248,7 @@ static void chart_fft_draw_cb(lv_event_t *e)
     if (!lv_obj_draw_part_check_type(dsc, &lv_chart_class, LV_CHART_DRAW_PART_TICK_LABEL))
         return;
     if (dsc->id == LV_CHART_AXIS_PRIMARY_X && dsc->text) {
-        if (dsc->value % 30 == 0)
+        if (dsc->value % 60 == 0)
             lv_snprintf(dsc->text, dsc->text_length, "%d",
                         (int)(dsc->value * 400 / FFT_DISPLAY_BINS));
         else
