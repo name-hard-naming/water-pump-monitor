@@ -28,7 +28,7 @@
 #define WIFI_SSID           "czl"
 #define WIFI_PASS           "20060515"
 
-#define MQTT_BROKER_URL     "mqtt://broker.emqx.io:1883"
+#define MQTT_BROKER_URL     "mqtt://33.tcp.cpolar.top:12556"
 #define MQTT_TOPIC_PUB      "/pump/status"
 #define MQTT_TOPIC_CTRL     "/pump/control"
 #define MQTT_TOPIC_THRESHOLD "/pump/threshold"      /* 网页端 → 阈值修改 */
