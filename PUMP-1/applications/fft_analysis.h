@@ -56,18 +56,18 @@ typedef struct {
 #define PUMP_DIAG_CONFIG_DEFAULT { \
     .fft_size = FFT_SIZE, \
     .sample_rate_hz = SAMPLE_RATE_HZ, \
-    .rpm_1x_min_hz = 20.0f,              /* 离心泵  */ \
-    .rpm_1x_max_hz = 90.0f,              /* 离心泵  */ \
-    .cavitation_hf_ratio = 0.30f,         /* 离心泵汽蚀宽频噪声更显著 */ \
-    .misalignment_2x1x_ratio = 1.20f,     /* 离心泵不对中: 2X/1X > 0.7 */ \
-    .imbalance_2x1x_max = 0.4f,          /* 离心泵不平衡: 2X/1X < 0.25 */ \
+    .rpm_1x_min_hz = 20.0f,              /* 1X 基频搜索下限 */ \
+    .rpm_1x_max_hz = 200.0f,             /* 放宽上限以覆盖高速微型泵 (≤12000 RPM) */ \
+    .cavitation_hf_ratio = 0.30f,         /* 汽蚀宽频噪声占比阈值 */ \
+    .misalignment_2x1x_ratio = 1.20f,     /* 不对中: 2X/1X > 此值 */ \
+    .imbalance_2x1x_max = 0.4f,          /* 不平衡: 2X/1X < 此值 */ \
     .bearing_freq_multiplier = 5.0f,      /* 轴承特征频率倍数 */ \
     .bearing_amp_ratio = 0.15f,           /* 轴承峰阈值 */ \
-    .harmonic_tolerance_hz = 3.0f,        /* 离心泵谐波更窄 */ \
-    .peak_prominence_min = 4.0f,          /* 1X信号显著性 */ \
-    .total_energy_threshold = 80000000.0f, /* 总能量底噪 */ \
-    .harmonic_search_half_width_hz = 20.0f, /* 2X搜索半宽 */ \
-    .harmonic_search_min_hz = 40.0f,       /* 2X搜索下限 */ \
+    .harmonic_tolerance_hz = 3.0f,        /* 谐波频带半宽 */ \
+    .peak_prominence_min = 2.5f,          /* 放宽峰均比 (速度域 + 微型泵大底噪) */ \
+    .total_energy_threshold = 500.0f,     /* 速度域总能量底噪 (加速度域原值 / ~10^5) */ \
+    .harmonic_search_half_width_hz = 20.0f, /* 2X 搜索半宽 */ \
+    .harmonic_search_min_hz = 40.0f,       /* 2X 搜索下限 */ \
 }
 
 /* ==================== API 函数 ==================== */
