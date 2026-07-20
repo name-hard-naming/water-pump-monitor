@@ -100,19 +100,8 @@ static int axis_fft(const float32_t *samples, uint32_t len, float32_t *mag_out)
         float32_t mag_sq = real * real + imag * imag;
         arm_sqrt_f32(mag_sq, &mag_out[i]);
     }
-    /* ── 频域积分：加速度谱 → 速度谱 ──
-     * V(f) = A(f) / (2π·f)，补偿加速度与频率平方成正比的物理偏置。
-     * 截止频率 = rpm_1x_min_hz：低于最低 1X 基频的内容强制归零，
-     * 消除 1/f 噪声放大（频域积分的固有副作用）。 */
-    mag_out[0] = 0.0f;
-    for (uint32_t i = 1; i < len / 2; i++) {
-        float freq = i * FREQ_RESOLUTION;
-        if (freq < g_diag_config.rpm_1x_min_hz) {
-            mag_out[i] = 0.0f;
-        } else {
-            mag_out[i] /= (2.0f * PI * freq);
-        }
-    }
+    /* pOut[1]=Nyquist (400Hz), 存入 mag_out[0]（DC 去均值后恒为0，复用此槽位） */
+    mag_out[0] = fabsf(g_fft_output[1]);
 
     return 0;
 }
@@ -383,14 +372,14 @@ pump_fault_type_t fft_analyze(const float32_t *samples_x,
      * 实信号的 DFT 满足 |F(k)| = |F(N−k)|：
      *   full[0]           = 0                     (DC = 0，均值已减)
      *   full[1..511]      = ema[1..511]            (正频率 0.78~399.2 Hz)
-     *   full[512]         = 0                      (Nyquist 400Hz，折叠频率略去不用)
+     *   full[512]         = ema[0]                 (Nyquist 400Hz，取自复用槽位)
      *   full[513..1023]   = ema[511..1]            (镜像: 400.8~799.2 Hz)
-     * 分类/诊断仍用 g_magnitude_ema (512-bin, 正频率半谱) */
+     * 分类/诊断仍用 g_magnitude_ema (512-bin, 0-200Hz) */
     g_mag_full[0] = 0.0f;                          /* DC = 0 */
     for (uint32_t i = 1; i < FFT_SIZE / 2; i++) {
         g_mag_full[i] = g_magnitude_ema[i];
     }
-    g_mag_full[FFT_SIZE / 2] = 0.0f;               /* Nyquist 400Hz — 折叠频率略去 */
+    g_mag_full[FFT_SIZE / 2] = g_magnitude_ema[0]; /* Nyquist 400Hz */
     for (uint32_t i = 1; i < FFT_SIZE / 2; i++) {
         g_mag_full[FFT_SIZE - i] = g_magnitude_ema[i];
     }
